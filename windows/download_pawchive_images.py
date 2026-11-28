@@ -1994,20 +1994,8 @@ class App(QWidget):
         self.refresh_background_controls()
 
     def _set_custom_background_surface(self, active):
-        """Toggle translucent work cards only while a custom image is active."""
-        active=bool(active)
-        if bool(self.property('customBackground'))==active:
-            return
-        self.setProperty('customBackground',active)
-        style=self.style()
-        if style is None:
-            return
-        style.unpolish(self); style.polish(self)
-        # The selector is inherited from appRoot; repolish direct cards so a
-        # mode switch is visible immediately without rebuilding the layout.
-        for widget in self.findChildren(QWidget):
-            if widget.objectName() in {'mainCard','taskCard','logCard','queueCard','queueItem'}:
-                style.unpolish(widget); style.polish(widget); widget.update()
+        from background_surfaces import refresh_surfaces
+        refresh_surfaces(self,active)
 
     def _apply_background_orientation(self, config):
         tall=bool(config and float(config.get('aspect',1.0)) < .82)

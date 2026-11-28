@@ -7,6 +7,7 @@ then released; page switches never reopen the source file.
 from __future__ import annotations
 
 from pathlib import Path
+import weakref
 from ui_i18n import language_for, t
 
 from PySide6.QtCore import (QBuffer, QEvent, QObject, QPoint, QPointF, QRectF, Qt, QTimer,
@@ -487,7 +488,13 @@ def load_preview(path):
             return None
     except OSError:
         return None
-    pixmap = QPixmap(str(path))
+    # Decode the bounded thumbnail explicitly: QPixmap(filename) can reuse a
+    # stale global file cache after a crop replaces the same preview filename.
+    reader=QImageReader(str(path))
+    size=reader.size()
+    if not size.isValid() or size.width()>MAX_PREVIEW_DIMENSION or size.height()>MAX_PREVIEW_DIMENSION:
+        return None
+    pixmap = QPixmap.fromImage(reader.read())
     if pixmap.isNull() or pixmap.width() > MAX_PREVIEW_DIMENSION or pixmap.height() > MAX_PREVIEW_DIMENSION:
         return None
     return pixmap
@@ -519,6 +526,13 @@ def install_background_host(host, store, page, *, mode_getter=None):
     """Attach a cache-backed background layer to a dialog-like widget."""
     if store is None:
         return None
+    from background_surfaces import refresh_surfaces
+    if not callable(getattr(host,'_set_custom_background_surface',None)):
+        reference=weakref.ref(host)
+        def set_surface(active):
+            current=reference()
+            if current is not None:refresh_surfaces(current,active)
+        host._set_custom_background_surface=set_surface
     page = str(page)
     layer = BackgroundLayer(host)
     layer.setGeometry(host.rect())
@@ -558,6 +572,17 @@ def install_background_host(host, store, page, *, mode_getter=None):
                 host.resize(previous)
 
     def refresh():
+        # Embedded pickers share their containing window's image and surface
+        # state. Painting a second crop here would misalign the same backdrop.
+        if QWidget.window(host) is not host:
+            if not host.property('pawchiveEmbeddedBackground'):
+                host.setProperty('pawchiveEmbeddedBackground',True)
+                host.style().unpolish(host);host.style().polish(host)
+            layer.clear_background()
+            return
+        if host.property('pawchiveEmbeddedBackground'):
+            host.setProperty('pawchiveEmbeddedBackground',False)
+            host.style().unpolish(host);host.style().polish(host)
         # Constructors install this before showing the window. Hidden dialogs
         # must neither decode images nor disturb the visible parent background.
         if not host.isVisible():
@@ -568,12 +593,15 @@ def install_background_host(host, store, page, *, mode_getter=None):
         adjust_portrait(config)
         store.activate_page(page)
         if not config:
+            host._set_custom_background_surface(False)
             layer.clear_background()
             return
         pixmap = store.cached_preview(page, load_preview)
         if pixmap is None:
+            host._set_custom_background_surface(False)
             layer.clear_background()
             return
+        host._set_custom_background_surface(True)
         layer.set_background(pixmap, config.get('overlay', DEFAULT_OVERLAY), config.get('aspect', 1.0))
 
     filter_obj = _BackgroundHostFilter(host, layer, refresh, store)

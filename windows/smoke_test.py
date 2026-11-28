@@ -124,6 +124,30 @@ def check_update_ui(app,window):
     if getattr(sys,'frozen',False):validate_exe(Path(sys.executable))
 
 
+def check_background_surfaces(app,window):
+    from background_ui import _capture_window_controls
+    from PySide6.QtGui import QFont,QPalette
+    previous=window.profile.text()
+    try:
+        window.profile.setText('https://pawchive.pw/fanbox/user/123')
+        window._set_custom_background_surface(True)
+        app.processEvents()
+        if window.profile.property('pawchiveGlassSurface')!='field' or window.path.property('pawchiveGlassSurface')!='field':
+            raise RuntimeError('Custom background inputs must use scoped glass surfaces.')
+        color=window.profile.palette().color(QPalette.ColorRole.Text)
+        if color.blue()<=color.red() or window.profile.font().weight()<QFont.Weight.DemiBold:
+            raise RuntimeError('Important input text must retain blue semibold emphasis.')
+        controls=_capture_window_controls(window)
+        point=window.profile.mapTo(window,window.profile.rect().center())
+        point.setX(window.profile.mapTo(window,window.profile.rect().topLeft()).x()+window.profile.width()-20)
+        scale=controls.width()/window.width()
+        if controls.pixelColor(round(point.x()*scale),round(point.y()*scale)).alpha()>=250:
+            raise RuntimeError('Crop preview controls must reveal the background through inputs.')
+    finally:
+        window._set_custom_background_surface(False)
+        window.profile.setText(previous)
+
+
 def check_recycle_and_incremental(app,window,directory):
     """Verify the callback-only modules and a real background disk check."""
     from recycle_ui import RecycleBinDialog
@@ -219,6 +243,7 @@ def run(window_class, output):
                 window.toggle_logs()
                 check_static_plans(app,directory)
                 check_update_ui(app,window)
+                check_background_surfaces(app,window)
                 check_recycle_and_incremental(app,window,directory)
                 ScanAnimation=sys.modules[window_class.__module__].ScanAnimation
                 for expected in (False,True):
@@ -364,6 +389,7 @@ def run(window_class, output):
                     'snake reconstruction focus, recovery and single completion handoff',
                     'Windows release tags, manual check control and OTA progress dialog',
                     'single-line update toast with bounded width',
+                    'scoped glass background inputs and blue semibold emphasis',
                     'mandatory update modality and frozen x64 executable validation',
                     'collapsed-by-default logs and persistent expand control',
                     'artist archive count and separate unread marker',

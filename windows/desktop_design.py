@@ -304,6 +304,8 @@ class QueueItemWidget(QFrame):
     def __init__(self, item=None, progress_class=None, parent=None, checkbox_class=None):
         super().__init__(parent)
         self.setObjectName('queueItem')
+        from background_surfaces import refresh_surface_widget
+        refresh_surface_widget(self)
         self.setFixedHeight(100)
         self.setMouseTracking(True)
         self._press_pos = None
@@ -1031,6 +1033,8 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     profile_row = QHBoxLayout()
     profile_row.setSpacing(8)
     w.profile = QLineEdit()
+    from background_surfaces import mark_important_input
+    mark_important_input(w.profile)
     w.profile.setMinimumHeight(54)
     w.profile.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
     w.profile.textChanged.connect(w.validate_profile)
@@ -1062,6 +1066,7 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     folder_row.addWidget(w.browse)
     box.addLayout(folder_row)
     w.path = QLineEdit()
+    mark_important_input(w.path)
     w.path.setMinimumHeight(52)
     w.path.setReadOnly(True)
     w.path.setText(w.settings.value('default_save_path', '', type=str))
@@ -1488,8 +1493,6 @@ def apply_style(w, dark, skin='default'):
     else:
         p['hover']='#2b243b' if dark else '#f1ecfa'
     p.setdefault('glow', DARK_GLOW if dark else LIGHT_GLOW)
-    custom_card = 'rgba(17,24,34,178)' if dark else 'rgba(255,255,255,194)'
-    custom_field = 'rgba(17,24,34,158)' if dark else 'rgba(255,255,255,172)'
     w.setStyleSheet(f'''
         QWidget {{background:transparent;color:{p['text']};font-family:"Segoe UI","Microsoft YaHei UI";font-size:14px;}}
         QWidget#appRoot,QDialog {{background:{p['bg']};}}
@@ -1510,11 +1513,6 @@ def apply_style(w, dark, skin='default'):
         QFrame#mainCard,QFrame#taskCard,QFrame#logCard,QFrame#queueCard {{background:{p['card']};border:1px solid {p['line']};border-radius:19px;}}
         QFrame#logCard {{background:{p['panel']};}}
         QFrame#queueItem {{background:{p['field']};border:1px solid {p['line']};border-radius:12px;}}
-        QWidget#appRoot[customBackground="true"] QFrame#mainCard,
-        QWidget#appRoot[customBackground="true"] QFrame#taskCard,
-        QWidget#appRoot[customBackground="true"] QFrame#logCard,
-        QWidget#appRoot[customBackground="true"] QFrame#queueCard {{background:{custom_card};}}
-        QWidget#appRoot[customBackground="true"] QFrame#queueItem {{background:{custom_field};}}
         QFrame#queueItem[selected="true"] {{background:{p['hover']};border-color:{p['glow']};}}
         QLabel#queueThumbnail {{background:{p['hover']};color:{p['muted']};border:1px solid {p['line']};border-radius:9px;font-size:22px;}}
         QLabel#queueTitle {{font-size:13px;font-weight:600;}}
@@ -1592,6 +1590,8 @@ def apply_style(w, dark, skin='default'):
     w.stage_rail.set_theme(dark)
     w.workspace_heading.set_theme(dark)
     w.palette_tokens = p
+    from background_surfaces import refresh_surfaces
+    refresh_surfaces(w,bool(w.property('customBackground')),force=True)
     for button in w.findChildren(QPushButton):
         if button.property('animatedGlow'):
             button.setProperty('glowColor',p['glow'])

@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QApplication, QCalendarWidget, QCheckBox, QComboB
     QTabWidget, QToolButton, QVBoxLayout)
 
 from background_ui import install_background_host
+from background_surfaces import surface_palette, surface_qcolor
 from feature_text import LANGUAGES, tr
 
 
@@ -358,15 +359,7 @@ class CheckInDialog(QDialog):
         self.calendar=CheckInCalendar(); self.calendar.setGridVisible(False); self.calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
         self.calendar.setLocale(locale_for(self.lang))
         tokens=parent.palette_tokens
-        palette=self.calendar.palette()
-        for role,value in ((QPalette.ColorRole.Base,tokens['field']),(QPalette.ColorRole.AlternateBase,tokens['card']),
-                           (QPalette.ColorRole.Text,tokens['text']),(QPalette.ColorRole.WindowText,tokens['text']),
-                           (QPalette.ColorRole.Highlight,tokens['glow']),(QPalette.ColorRole.HighlightedText,'#ffffff')):
-            palette.setColor(role,QColor(value))
-        self.calendar.setPalette(palette)
-        weekday=QTextCharFormat(); weekday.setBackground(QColor(tokens['card'])); weekday.setForeground(QColor(tokens['muted']))
-        for day in (Qt.DayOfWeek.Monday,Qt.DayOfWeek.Tuesday,Qt.DayOfWeek.Wednesday,Qt.DayOfWeek.Thursday,Qt.DayOfWeek.Friday,Qt.DayOfWeek.Saturday,Qt.DayOfWeek.Sunday):
-            self.calendar.setWeekdayTextFormat(day,weekday)
+        self._apply_calendar_surfaces(tokens)
         from desktop_visuals import icon
         for name,kind in (('qt_calendar_prevmonth','left'),('qt_calendar_nextmonth','right')):
             arrow=self.calendar.findChild(QToolButton,name)
@@ -399,6 +392,33 @@ class CheckInDialog(QDialog):
         close=QPushButton(tr(self.lang,'ok')); close.clicked.connect(self.accept); layout.addWidget(close)
         self.refresh()
 
+    def _apply_calendar_surfaces(self, tokens):
+        palette=self.calendar.palette()
+        palette.setColor(QPalette.ColorRole.Base,surface_qcolor(self,tokens['field'],'field'))
+        palette.setColor(QPalette.ColorRole.AlternateBase,surface_qcolor(self,tokens['card'],'card'))
+        for role,value in ((QPalette.ColorRole.Text,tokens['text']),(QPalette.ColorRole.WindowText,tokens['text']),
+                           (QPalette.ColorRole.Highlight,tokens['glow']),(QPalette.ColorRole.HighlightedText,'#ffffff')):
+            palette.setColor(role,QColor(value))
+        self.calendar.setPalette(palette)
+        header=surface_qcolor(self,tokens['card'],'card')
+        if header.alpha()<255:
+            header.setAlpha(0)
+        for day in (Qt.DayOfWeek.Monday,Qt.DayOfWeek.Tuesday,Qt.DayOfWeek.Wednesday,Qt.DayOfWeek.Thursday,Qt.DayOfWeek.Friday,Qt.DayOfWeek.Saturday,Qt.DayOfWeek.Sunday):
+            weekday=QTextCharFormat(self.calendar.weekdayTextFormat(day))
+            weekday.setBackground(header);weekday.setForeground(QColor(tokens['muted']))
+            self.calendar.setWeekdayTextFormat(day,weekday)
+
+    def refresh_background_surface(self):
+        # Only surface paints change. Per-date check-in formats, selections,
+        # reward rows and download state must survive this style refresh.
+        tokens=getattr(self.parent_window,'palette_tokens',{})
+        if not tokens:
+            return
+        if hasattr(self,'calendar'):
+            self._apply_calendar_surfaces(tokens)
+        if hasattr(self,'tabs'):
+            self._apply_reward_styles(tokens)
+
     def _apply_reward_styles(self, tokens):
         """Style the reward tabs/lists with stable hover and selected states.
 
@@ -408,6 +428,7 @@ class CheckInDialog(QDialog):
         platform-dependent native tab background that previously made the
         achievements pane look unlike the badges and gallery panes.
         """
+        tokens=surface_palette(self,tokens)
         glow=tokens['glow']; line=tokens['line']; field=tokens['field']
         card=tokens['card']; hover=tokens['hover']; text=tokens['text']; muted=tokens['muted']
         tab_bar=self.tabs.tabBar()

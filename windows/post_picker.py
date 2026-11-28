@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGridLayout, QHBox
     QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget, QComboBox)
 
 from background_ui import install_background_host
+from background_surfaces import surface_color
 from desktop_visuals import icon
 
 
@@ -176,9 +177,15 @@ class CoverCard(QFrame):
 
     def _style(self, checked):
         border = self.color if checked else self.palette['line']
-        self.setStyleSheet(f'QFrame#postCoverCard{{background:{self.palette["card"]};'
+        background = surface_color(self, self.palette['card'], 'card')
+        self.setStyleSheet(f'QFrame#postCoverCard{{background:{background};'
                           f'border:2px solid {border};border-radius:15px;}}'
                           'QFrame#postCoverCard:focus{border-style:dashed;}')
+
+    def refresh_background_surface(self):
+        # Refresh only the panel paint. Selection, accent and image pixels stay
+        # owned by this card and are not rebuilt on a background-mode switch.
+        self._style(self.check.isChecked())
 
     def _changed(self, checked):
         if checked:
@@ -328,10 +335,7 @@ class PostPicker(QDialog):
         self.top_button.setIcon(QIcon(icon('arrow', self.palette['text'], 18).pixmap(18, 18)
                                      .transformed(QTransform().rotate(-90))))
         self.top_button.setIconSize(QSize(18, 18))
-        self.top_button.setStyleSheet(f'QPushButton#pickerTop{{background:{self.palette["card"]};'
-                                     f'border:1px solid {self.palette["line"]};border-radius:20px;padding:0;}}'
-                                     f'QPushButton#pickerTop:hover{{background:{self.palette["hover"]};'
-                                     f'border-color:{self.palette.get("glow",self.palette["accent"])};}}')
+        self.refresh_background_surface()
         self.top_button.hide()
         scrollbar = self.scroll.verticalScrollBar()
         self.scroll_animation = QPropertyAnimation(scrollbar, b'value', self)
@@ -360,6 +364,17 @@ class PostPicker(QDialog):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._build_cards()
         self._update_count()
+
+    def refresh_background_surface(self):
+        # install_background_host may refresh before construction is complete.
+        if not hasattr(self, 'top_button'):
+            return
+        background = surface_color(self, self.palette['card'], 'card')
+        hover = surface_color(self, self.palette['hover'], 'hover')
+        self.top_button.setStyleSheet(f'QPushButton#pickerTop{{background:{background};'
+                                     f'border:1px solid {self.palette["line"]};border-radius:20px;padding:0;}}'
+                                     f'QPushButton#pickerTop:hover{{background:{hover};'
+                                     f'border-color:{self.palette.get("glow",self.palette["accent"])};}}')
 
     def _stop_building(self, *_):
         self._closed = True
