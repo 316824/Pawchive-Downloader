@@ -3047,6 +3047,16 @@ class App(QWidget):
         self.download_queue.set_items(self._queue_submission_rows)
         self.queue_count.setText(self.ui_text()['queue_count'].format(count=len(entries)))
         self.status.setText(ui_text(self.lang,'正在准备下载队列…'))
+        QTimer.singleShot(0,self._reveal_submitted_queue)
+
+    def _reveal_submitted_queue(self):
+        # Only a new submission navigates to the queue. Progress, retries and
+        # row reordering must leave the user's existing scroll position alone.
+        from shiboken6 import isValid
+        if not isValid(self):return
+        if not self._queue_submission_rows and not self.download_queue.item_ids:return
+        self.activity_scroll.widget().layout().activate()
+        self.activity_scroll.ensureWidgetVisible(self.queue_card,12,12)
 
     def _finish_queue_submission(self, message='', *, failed=False):
         if not self._queue_submission_active:return

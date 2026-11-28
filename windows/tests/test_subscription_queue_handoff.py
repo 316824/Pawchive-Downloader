@@ -62,11 +62,15 @@ class SubscriptionQueueHandoffTests(unittest.TestCase):
             self.entered.set();self.gate.wait(10)
             return original(*args,**kwargs)
         with patch('popular_features._read_bytes',side_effect=delayed):
+            self.w.show();self.qt.processEvents()
             self.submit()
             self.assertTrue(self.pump(self.entered.is_set))
             self.assertTrue(self.pump(lambda:len(self.w.download_queue._rows)==1))
             identifier,row=next(iter(self.w.download_queue._rows.items()))
             self.assertEqual(row.status.text(),'正在准备')
+            viewport=self.w.activity_scroll.viewport()
+            self.assertTrue(self.pump(lambda:viewport.rect().contains(
+                row.mapTo(viewport,row.rect().center()))))
             self.assertTrue(all(button.isHidden() for button in (row.retry_button,row.cancel_button,row.pause_button)))
             self.assertIsNone(self.w.queue_scheduler)
             self.assertFalse(list((self.root/'downloads').rglob('*.png')))
