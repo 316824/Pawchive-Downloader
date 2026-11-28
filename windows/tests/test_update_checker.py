@@ -117,6 +117,37 @@ class UpdateParsingTests(unittest.TestCase):
             self.assertIsNone(updates.fetch_latest_release())
         self.assertTrue(response.closed)
 
+    def test_successful_slow_connection_keeps_a_fresh_body_read_budget(self):
+        response = Response()
+        clock = [0.0]
+        def connected(*args, **kwargs):
+            # Reproduce the published v1.4 API response observed after 4.84s.
+            clock[0] = 4.84
+            return response
+        with patch.object(updates.requests, 'get', side_effect=connected) as get, \
+             patch.object(updates.time, 'monotonic', side_effect=lambda:clock[0]):
+            release = updates.fetch_latest_release()
+        self.assertEqual(release.tag, 'v1.3.2')
+        self.assertEqual(get.call_args.kwargs['timeout'], 3)
+        self.assertTrue(response.closed)
+
+    def test_slow_connection_does_not_allow_an_unbounded_body_stream(self):
+        clock = [0.0]
+        response = Response()
+        def chunks(**kwargs):
+            clock[0] = 5.0
+            yield response.body[:10]
+            clock[0] = 8.0
+            yield response.body[10:]
+        response.iter_content = chunks
+        def connected(*args, **kwargs):
+            clock[0] = 4.84
+            return response
+        with patch.object(updates.requests, 'get', side_effect=connected), \
+             patch.object(updates.time, 'monotonic', side_effect=lambda:clock[0]):
+            self.assertIsNone(updates.fetch_latest_release())
+        self.assertTrue(response.closed)
+
 
 class UpdateUiTests(unittest.TestCase):
     @classmethod

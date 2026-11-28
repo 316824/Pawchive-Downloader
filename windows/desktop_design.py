@@ -25,7 +25,7 @@ COPY = {
         setup='等待设置', scan='扫描中', choose='选择图集', download='下载中', complete='已完成',
         error='需要检查', stopped='已停止', stopping='正在停止', albums='当前图集', files='已保存文件',
         speed='实时速度', current='当前文件', waiting='等待开始', focus='收起日志 · Ctrl+L',
-        expand='显示日志 · Ctrl+L', copy='复制日志', plan='本次计划',
+        expand='展开日志 · Ctrl+L', copy='复制日志', plan='本次计划',
         newest='新到旧', oldest='旧到新', folders='按图集整理', flat='平铺保存',
         selection='先预选', all_posts='下载全部', steps=['设置','预选','下载','完成'],
         received='{current:.1f} / {total:.1f} MB', unknown_size='已接收 {current:.1f} MB',
@@ -46,7 +46,7 @@ COPY = {
         setup='等待設定', scan='掃描中', choose='選擇圖集', download='下載中', complete='已完成',
         error='需要檢查', stopped='已停止', stopping='正在停止', albums='目前圖集', files='已儲存檔案',
         speed='即時速度', current='目前檔案', waiting='等待開始', focus='收起日誌 · Ctrl+L',
-        expand='顯示日誌 · Ctrl+L', copy='複製日誌', plan='本次計畫',
+        expand='展開日誌 · Ctrl+L', copy='複製日誌', plan='本次計畫',
         newest='新到舊', oldest='舊到新', folders='按圖集整理', flat='平鋪儲存',
         selection='先預選', all_posts='下載全部', steps=['設定','預選','下載','完成'],
         received='{current:.1f} / {total:.1f} MB', unknown_size='已接收 {current:.1f} MB',
@@ -67,7 +67,7 @@ COPY = {
         setup='Set up a task', scan='Scanning', choose='Choose posts', download='Downloading', complete='Complete',
         error='Needs attention', stopped='Stopped', stopping='Stopping', albums='Current post', files='Files saved',
         speed='Transfer speed', current='CURRENT FILE', waiting='Waiting to begin', focus='Hide log · Ctrl+L',
-        expand='Show log · Ctrl+L', copy='Copy log', plan='THIS SESSION',
+        expand='Expand log · Ctrl+L', copy='Copy log', plan='THIS SESSION',
         newest='Newest first', oldest='Oldest first', folders='Post folders', flat='Single folder',
         selection='Choose posts', all_posts='All posts', steps=['Set up','Select','Download','Done'],
         received='{current:.1f} / {total:.1f} MB', unknown_size='{current:.1f} MB received',
@@ -88,7 +88,7 @@ COPY = {
         setup='設定待ち', scan='スキャン中', choose='投稿を選択', download='ダウンロード中', complete='完了',
         error='確認が必要', stopped='停止済み', stopping='停止中', albums='現在の投稿', files='保存済み',
         speed='転送速度', current='現在のファイル', waiting='開始待ち', focus='ログを隠す · Ctrl+L',
-        expand='ログを表示 · Ctrl+L', copy='ログをコピー', plan='今回の設定',
+        expand='ログを展開 · Ctrl+L', copy='ログをコピー', plan='今回の設定',
         newest='新しい順', oldest='古い順', folders='投稿別フォルダー', flat='同じフォルダー',
         selection='投稿を選択', all_posts='すべての投稿', steps=['設定','選択','転送','完了'],
         received='{current:.1f} / {total:.1f} MB', unknown_size='{current:.1f} MB 受信済み',
@@ -928,7 +928,7 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     w.heading = text_label('Pawchive', 'brand')
     w.heading.setText('Pawchive')
     header.addWidget(w.heading,1)
-    w.edition = text_label('DESKTOP  /  1.4', 'edition')
+    w.edition = text_label('DESKTOP  /  1.4.1', 'edition')
     header.addWidget(w.edition)
     w.reward_badge = text_label('', 'rewardBadge')
     w.reward_badge.setMinimumWidth(120)
@@ -960,6 +960,7 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     w.focus_button.setObjectName('toolButton')
     w.focus_button.setFixedHeight(40)
     w.focus_button.setMinimumWidth(106)
+    w.focus_button.setProperty('selected',w.logs_hidden)
     w.focus_button.clicked.connect(w.toggle_logs)
     w.layout_button = QPushButton()
     w.layout_button.setObjectName('toolButton')
@@ -1334,8 +1335,9 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     w.log.textChanged.connect(lambda: w.copy_log.setEnabled(not w.log.document().isEmpty()))
     w.copy_log.setEnabled(False)
     logs.addWidget(w.log, 1)
-    # Logs are visible on first paint rather than below a long queue.
+    # Keep logs available at the top of the activity area when expanded.
     sidebar.insertWidget(0,w.logs_card, 2)
+    w.logs_card.setVisible(not w.logs_hidden)
     w.activity_scroll=QScrollArea()
     w.activity_scroll.setWidgetResizable(True)
     w.activity_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -1361,10 +1363,14 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     footer_left.setSpacing(0)
     footer_left.addWidget(w.footer_hint)
     versions=QHBoxLayout()
-    versions.addWidget(text_label('v1.4','footerHint'))
+    versions.addWidget(text_label('v1.4.1','footerHint'))
     w.check_updates_button=QPushButton(t(w.lang,'检查更新'))
     w.check_updates_button.setObjectName('updateCheckButton')
     w.check_updates_button.setFlat(True)
+    w.check_updates_button.setAutoDefault(False)
+    w.check_updates_button.setMinimumSize(0,0)
+    w.check_updates_button.setFixedHeight(22)
+    w.check_updates_button.setSizePolicy(QSizePolicy.Policy.Maximum,QSizePolicy.Policy.Fixed)
     versions.addWidget(w.check_updates_button)
     w.update_button=QPushButton()
     w.update_button.setMaximumWidth(230)
@@ -1529,6 +1535,10 @@ def apply_style(w, dark, skin='default'):
         QPushButton:hover {{background:{p['hover']};border-color:{p['glow']};}}
         QPushButton:pressed {{background:{p['field']};}}
         QPushButton:disabled {{color:{p['small']};border-color:{p['line']};}}
+        QPushButton#updateCheckButton {{border:0;min-width:0;min-height:0;margin:0;padding:2px 4px;border-radius:6px;font-size:11px;color:{p['muted']};}}
+        QPushButton#updateCheckButton:hover,QPushButton#updateCheckButton:focus {{border:0;color:{p['accent']};background:{p['hover']};}}
+        QPushButton#updateCheckButton:pressed {{border:0;background:{p['field']};}}
+        QPushButton#updateCheckButton:disabled {{border:0;color:{p['small']};background:transparent;}}
         QPushButton#primaryButton {{background:{p['button']};color:{p['button_text']};border:0;font-size:15px;font-weight:600;border-radius:13px;}}
         QPushButton#primaryButton:hover {{background:{'#bbcbff' if dark else '#637ddd'};}}
         QPushButton#primaryButton:disabled {{background:{p['hover']};color:{p['small']};}}
@@ -1643,7 +1653,7 @@ def translate_interface(w, text, auxiliary):
     w.paste_button.setAccessibleName(t['paste'])
     w.focus_button.setToolTip(t['expand'] if w.logs_hidden else t['focus'])
     from ui_i18n import t as ui_text
-    w.focus_button.setText(ui_text(w.lang,'显示日志' if w.logs_hidden else '收起日志'))
+    w.focus_button.setText(ui_text(w.lang,'展开日志' if w.logs_hidden else '收起日志'))
     w.focus_button.setAccessibleName(w.focus_button.toolTip())
     w.copy_log.setToolTip(t['copy'])
     w.copy_log.setAccessibleName(t['copy'])

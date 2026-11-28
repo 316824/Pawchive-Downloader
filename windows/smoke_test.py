@@ -94,7 +94,7 @@ def check_snake_lifecycle(app, scan):
 
 
 def check_update_ui(app,window):
-    from update_checker import parse_release,parse_version,requires_update,UpdateDialog
+    from update_checker import CURRENT_VERSION,parse_release,parse_version,requires_update,UpdateDialog
     from ota_update import validate_exe
     payload=dict(tag_name='Windows-v1.3.3',name='Offline patch',body='## Offline release',
         html_url='https://github.com/316824/Pawchive-Downloader/releases/tag/Windows-v1.3.3',
@@ -104,6 +104,11 @@ def check_update_ui(app,window):
         raise RuntimeError('Windows-prefixed patch releases must support software-internal updates.')
     if not window.check_updates_button.isVisible() or window.check_updates_button.text()!='检查更新':
         raise RuntimeError('The manual update control must be visible beside the version.')
+    window.update_controller.toast('当前已是最新版本 '+CURRENT_VERSION)
+    toast=window.update_controller._toast
+    if toast.wordWrap() or toast.geometry().right()>=window.width() or toast.grab().isNull():
+        raise RuntimeError('The update status must fit one line when the window has space.')
+    toast.hide()
     hot=UpdateDialog(window,release)
     try:
         hot.show();hot.downloading(1048576,2097152);app.processEvents()
@@ -206,11 +211,11 @@ def run(window_class, output):
                     raise RuntimeError('The bundled application icon is missing.')
                 if window.start.isEnabled():
                     raise RuntimeError('Download must be disabled without a profile and folder.')
-                if window.logs_hidden or window.logs_card.isHidden() or window.focus_button.text() != '收起日志':
-                    raise RuntimeError('Logs must be visible by default with the hide-logs control.')
+                if not window.logs_hidden or not window.logs_card.isHidden() or window.focus_button.text() != '展开日志':
+                    raise RuntimeError('Logs must start collapsed with the expand-logs control.')
                 window.toggle_logs()
-                if not window.logs_card.isHidden() or not window.focus_button.isVisible() or window.focus_button.text() != '显示日志':
-                    raise RuntimeError('The show-logs control must remain visible when logs are hidden.')
+                if window.logs_card.isHidden() or not window.focus_button.isVisible() or window.focus_button.text() != '收起日志':
+                    raise RuntimeError('Expanded logs must expose the persistent hide-logs control.')
                 window.toggle_logs()
                 check_static_plans(app,directory)
                 check_update_ui(app,window)
@@ -358,8 +363,9 @@ def run(window_class, output):
                     'remembered automatic scan queue checkbox',
                     'snake reconstruction focus, recovery and single completion handoff',
                     'Windows release tags, manual check control and OTA progress dialog',
+                    'single-line update toast with bounded width',
                     'mandatory update modality and frozen x64 executable validation',
-                    'visible-by-default logs and persistent show control',
+                    'collapsed-by-default logs and persistent expand control',
                     'artist archive count and separate unread marker',
                     'pending subscription preview and disposable cache',
                     'queue bulk mode and hidden-by-default cover checkbox',

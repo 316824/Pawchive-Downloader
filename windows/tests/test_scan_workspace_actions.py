@@ -288,15 +288,15 @@ class ScanWorkspaceActionsTests(unittest.TestCase):
         self.assertIsNone(self.window.queue_scheduler)
         self.assertFalse(self.window._queue_view_timer.isActive())
 
-    def test_logs_show_first_with_visible_hide_button_and_unchanged_eye_icon(self):
-        self.assertFalse(self.window.logs_hidden)
-        self.assertFalse(self.window.logs_card.isHidden())
+    def test_logs_start_collapsed_with_visible_expand_button_and_unchanged_eye_icon(self):
+        self.assertTrue(self.window.logs_hidden)
+        self.assertTrue(self.window.logs_card.isHidden())
         self.assertIs(self.window.activity_body.layout().itemAt(0).widget(),self.window.logs_card)
-        self.assertEqual(self.window.focus_button.text(),'收起日志')
+        self.assertEqual(self.window.focus_button.text(),'展开日志')
         icon_key=self.window.focus_button.icon().cacheKey()
         self.window.toggle_logs()
-        self.assertTrue(self.window.logs_card.isHidden());self.assertEqual(self.window.focus_button.text(),'显示日志')
+        self.assertFalse(self.window.logs_card.isHidden());self.assertEqual(self.window.focus_button.text(),'收起日志')
         self.assertTrue(self.window.focus_button.isVisible())
         self.window.toggle_logs()
-        self.assertFalse(self.window.logs_card.isHidden())
+        self.assertTrue(self.window.logs_card.isHidden());self.assertEqual(self.window.focus_button.text(),'展开日志')
         self.assertEqual(self.window.focus_button.icon().cacheKey(),icon_key)

@@ -29,6 +29,7 @@ COPY = {
  '正在保存任务并重启…': ('正在儲存工作並重新啟動…', 'Saving tasks and restarting…', 'タスクを保存して再起動しています…'),
  '扫描结束后自动加入下载队列': ('掃描結束後自動加入下載佇列', 'Automatically queue all collections after scanning', 'スキャン完了後にすべてダウンロードキューへ追加'),
  '收起日志': ('收起日誌', 'Hide log', 'ログを隠す'),
+ '展开日志': ('展開日誌', 'Expand log', 'ログを展開'),
  '显示日志': ('顯示日誌', 'Show log', 'ログを表示'),
  '按画师名创建主文件夹': ('按畫師名建立主資料夾', 'Create a main folder named after the artist', '作家名のメインフォルダーを作成'),
  '正在准备保存文件夹…': ('正在準備儲存資料夾…', 'Preparing the save folder…', '保存先フォルダーを準備中…'),

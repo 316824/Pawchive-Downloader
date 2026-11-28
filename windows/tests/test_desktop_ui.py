@@ -154,6 +154,11 @@ class DesktopUiTests(unittest.TestCase):
             QTest.mouseClick(window.start, Qt.MouseButton.LeftButton)
             self.assertEqual(download.call_count, 1, 'The normal start button must still work')
             download.reset_mock()
+            self.assertTrue(window.logs_hidden)
+            window.profile.setFocus()
+            QTest.keyClick(window.profile, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
+            self.app.processEvents()
+            self.assertFalse(window.logs_hidden)
             for control in (window.profile, window.log, window.start):
                 with self.subTest(focus=control.objectName() or type(control).__name__):
                     control.setFocus()
@@ -183,6 +188,48 @@ class DesktopUiTests(unittest.TestCase):
         for widget in window.findChildren(QWidget):
             self.assertNotIn('Ctrl+Enter', widget.toolTip())
         self.assertNotIn('Ctrl+Enter', window.footer_hint.text())
+
+    def test_footer_update_control_stays_compact_borderless_and_fits_translations(self):
+        window=self.window;button=window.check_updates_button
+        for dark in (True,False):
+            window.apply_theme(dark)
+            for language in desktop.TEXT:
+                window.set_lang(language)
+                for checking in (False,True):
+                    with self.subTest(dark=dark,language=language,checking=checking):
+                        window.update_controller._checking=checking
+                        window.update_controller.refresh_language()
+                        self.app.processEvents()
+                        self.assertLessEqual(button.height(),24)
+                        self.assertTrue(button.isFlat())
+                        self.assertEqual(button.isEnabled(),not checking)
+                        option=QStyleOptionButton();option.initFrom(button)
+                        contents=button.style().subElementRect(QStyle.SubElement.SE_PushButtonContents,option,button)
+                        self.assertGreaterEqual(contents.width(),button.fontMetrics().horizontalAdvance(button.text()))
+                        self.assertEqual(button.style().pixelMetric(QStyle.PixelMetric.PM_DefaultFrameWidth,option,button),0)
+        window.update_controller._checking=False
+        window.update_controller.refresh_language()
+
+    def test_logs_default_to_expand_control_and_toggle_in_every_language(self):
+        window=self.window
+        for language,expand,collapse in (('简体中文','展开日志','收起日志'),
+                ('繁體中文','展開日誌','收起日誌'),('English','Expand log','Hide log'),
+                ('日本語','ログを展開','ログを隠す')):
+            with self.subTest(language=language):
+                window.set_lang(language);self.app.processEvents()
+                self.assertTrue(window.logs_hidden)
+                self.assertTrue(window.logs_card.isHidden())
+                self.assertEqual(window.focus_button.text(),expand)
+                self.assertTrue(window.focus_button.isVisible())
+                QTest.mouseClick(window.focus_button,Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertFalse(window.logs_hidden)
+                self.assertTrue(window.logs_card.isVisible())
+                self.assertEqual(window.focus_button.text(),collapse)
+                QTest.mouseClick(window.focus_button,Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertTrue(window.logs_hidden)
+                self.assertEqual(window.focus_button.text(),expand)
 
     def test_header_has_no_tagline_and_logo_corners_blend_with_the_window(self):
         window = self.window

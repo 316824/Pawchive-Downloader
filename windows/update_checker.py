@@ -23,12 +23,12 @@ from urllib.parse import quote, unquote, urlsplit
 
 import requests
 from ui_i18n import t, language_for
-from PySide6.QtCore import QByteArray, QObject, Qt, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QTextDocument
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QTextBrowser, QVBoxLayout, QProgressBar
 
 
-CURRENT_VERSION = 'v1.4'
+CURRENT_VERSION = 'v1.4.1'
 LATEST_RELEASE_API = 'https://api.github.com/repos/316824/Pawchive-Downloader/releases/latest'
 RELEASE_ROOT = 'https://github.com/316824/Pawchive-Downloader/releases/tag/'
 IGNORED_VERSION_KEY = 'update_checker.ignored_version'
@@ -199,12 +199,11 @@ def fetch_latest_release(*, interrupted=None):
     try:
         if interrupted():
             return None
-        deadline = time.monotonic() + REQUEST_TIMEOUT
         response = requests.get(LATEST_RELEASE_API, timeout=REQUEST_TIMEOUT,
             stream=True, allow_redirects=False, headers={
                 'Accept': 'application/vnd.github+json',
                 'X-GitHub-Api-Version': '2026-03-10',
-                'User-Agent': 'PawchiveDownloader/1.4 (release-check)',
+                'User-Agent': 'PawchiveDownloader/1.4.1 (release-check)',
             })
         if response.status_code != 200 or interrupted():
             return None
@@ -214,6 +213,11 @@ def fetch_latest_release(*, interrupted=None):
         length = response.headers.get('Content-Length')
         if length is not None and not 0 <= int(length) <= MAX_RESPONSE_BYTES:
             return None
+        # requests' timeout bounds connect/read waits, not the total DNS/TLS
+        # round trip. A successful response may therefore arrive after 3s.
+        # Give the bounded JSON body its own read budget; do not discard an
+        # otherwise valid response merely because connecting took longer.
+        deadline = time.monotonic() + REQUEST_TIMEOUT
         chunks, received = [], 0
         for chunk in response.iter_content(chunk_size=8192):
             if interrupted() or time.monotonic() > deadline:
@@ -289,6 +293,37 @@ class ReleaseNotesBrowser(QTextBrowser):
         # This includes file://, UNC paths, remote images, CSS and data: URIs.
         # Do not call the base implementation for an untrusted release body.
         return QByteArray()
+
+
+class _UpdateToast(QLabel):
+    """Use the full line width before wrapping, bounded to the host window."""
+    def __init__(self,message,parent):
+        super().__init__(message,parent)
+        self.setObjectName('updateToast')
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,True)
+        parent.installEventFilter(self)
+
+    def fit_to_parent(self):
+        parent=self.parentWidget()
+        if parent is None:return
+        self.ensurePolished()
+        available=max(1,parent.width()-32)
+        self.setWordWrap(False)
+        self.setMaximumWidth(available)
+        natural=self.sizeHint()
+        if natural.width()<=available:
+            self.resize(natural)
+        else:
+            self.setWordWrap(True)
+            self.resize(available,max(self.minimumSizeHint().height(),self.heightForWidth(available)))
+        self.move(max(0,(parent.width()-self.width())//2),
+                  max(12,parent.height()-self.height()-42))
+
+    def eventFilter(self,obj,event):
+        if obj is self.parentWidget() and event.type()==QEvent.Type.Resize and self.isVisible():
+            self.fit_to_parent()
+        return super().eventFilter(obj,event)
 
 
 def _theme_tokens(window):
@@ -569,15 +604,13 @@ class UpdateController(QObject):
     def toast(self,message):
         window=self.window
         if window is None or self._closed:return
-        if self._toast is not None:self._toast.deleteLater()
-        label=QLabel(message,window);label.setObjectName('updateToast');label.setWordWrap(True)
-        label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents,True)
+        if self._toast is not None:
+            self._toast.hide();self._toast.deleteLater()
+        label=_UpdateToast(message,window)
         colors=_theme_tokens(window)
         label.setStyleSheet('QLabel#updateToast {background:'+colors['card']+';color:'+colors['text']+';'
             'border:1px solid '+colors['glow']+';border-radius:12px;padding:12px 16px;}')
-        label.setMaximumWidth(max(220,min(480,window.width()-40)));label.adjustSize()
-        label.move(max(12,(window.width()-label.width())//2),max(12,window.height()-label.height()-42))
+        label.fit_to_parent()
         label.show();label.raise_();self._toast=label
         timer=QTimer(label);timer.setSingleShot(True);timer.timeout.connect(label.hide);timer.start(5000)
 

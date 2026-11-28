@@ -87,6 +87,32 @@ class UpdateUiFixture(unittest.TestCase):
 
 
 class UpdateDualTrackUiTests(UpdateUiFixture):
+    def test_latest_version_toast_prefers_one_line_in_all_languages(self):
+        for language in ('简体中文','繁體中文','English','日本語'):
+            with self.subTest(language=language):
+                self.window.resize(980,550)
+                text=updates.t(language,'当前已是最新版本 {version}',version='v1.4.1')
+                self.controller.toast(text);self.qt.processEvents()
+                label=self.controller._toast
+                self.assertFalse(label.wordWrap())
+                self.assertGreaterEqual(label.width(),label.fontMetrics().horizontalAdvance(text))
+                self.assertLessEqual(label.height(),label.fontMetrics().height()+30)
+                self.assertGreaterEqual(label.x(),0)
+                self.assertLessEqual(label.geometry().right(),self.window.width()-16)
+
+    def test_toast_wraps_only_when_needed_and_refits_after_resize(self):
+        self.window.resize(900,550)
+        self.controller.toast('暂时无法检查更新，请确认网络后重试。'*3)
+        self.qt.processEvents();label=self.controller._toast
+        self.assertFalse(label.wordWrap())
+        self.window.resize(260,550);self.qt.processEvents()
+        self.assertTrue(label.wordWrap())
+        self.assertLessEqual(label.width(),self.window.width()-32)
+        self.assertLessEqual(label.geometry().right(),self.window.width()-16)
+        self.window.resize(1100,550);self.qt.processEvents()
+        self.assertFalse(label.wordWrap())
+        self.assertLessEqual(label.height(),label.fontMetrics().height()+30)
+
     def test_manual_no_new_version_toast_does_not_claim_network_error_is_latest(self):
         with patch.object(updates,'ReleaseCheckWorker',FakeWorker):
             self.check(updates.parse_release(payload('v1.3.1')))

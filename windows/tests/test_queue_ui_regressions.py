@@ -221,6 +221,7 @@ class QueueUiRegressionTests(unittest.TestCase):
         self.workers['item-2'][-1].fail()
         self.wait_until(lambda: self.window.download_queue.item_ids[0] == 'item-2')
         # Exercise the same overflow as a compact display with the logs open.
+        self.window.toggle_logs()
         self.window.activity_body.setMinimumHeight(1400)
         self.app.processEvents()
         outer = self.window.activity_scroll.verticalScrollBar()

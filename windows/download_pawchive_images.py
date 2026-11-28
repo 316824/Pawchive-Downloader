@@ -1692,7 +1692,7 @@ class App(QWidget):
         except (ImportError, OSError, RuntimeError):
             self.subscription_store=None
         self.settings=settings if settings is not None else QSettings('PawchiveTools','PawchiveDownloader')
-        self.completed_path=None; self.workflow_state='setup'; self.logs_hidden=False
+        self.completed_path=None; self.workflow_state='setup'; self.logs_hidden=True
         self._dark=True; self.files_saved=0; self._album_current=0; self._album_total=0; self._file_current=0; self._file_total=0
         self.portrait_mode=False
         self._restore_window_size=(self.width(), self.height())
@@ -1724,7 +1724,7 @@ class App(QWidget):
         install_preferences(self)
         from update_checker import install_update_checker
         self.update_controller=install_update_checker(self,self.update_button,services.store if services else None,
-            current_version='v1.4',manual_button=self.check_updates_button,
+            current_version='v1.4.1',manual_button=self.check_updates_button,
             delay_ms=None if QApplication.platformName()=='offscreen' else 1800)
         install_window_chrome(self, title=TEXT[self.lang]['title'])
         self.background_layer=BackgroundLayer(self)
@@ -2402,7 +2402,7 @@ class App(QWidget):
         self.logs_hidden=not self.logs_hidden
         self.logs_card.setVisible(not self.logs_hidden)
         self.focus_button.setToolTip(self.ui_text()['expand' if self.logs_hidden else 'focus'])
-        self.focus_button.setText(ui_text(self.lang,'显示日志' if self.logs_hidden else '收起日志'))
+        self.focus_button.setText(ui_text(self.lang,'展开日志' if self.logs_hidden else '收起日志'))
         self.focus_button.setAccessibleName(self.focus_button.toolTip())
         self.footer_hint.setText(self.ui_text()['expand' if self.logs_hidden else 'focus'])
         self.focus_button.setProperty('selected',self.logs_hidden)
