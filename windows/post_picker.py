@@ -223,8 +223,13 @@ class CoverCard(QFrame):
 class PostPicker(QDialog):
     CARD_BATCH_SIZE = 16
 
-    def __init__(self, parent, titles, checkbox_class, text):
+    def __init__(self, parent, titles, checkbox_class, text, *, embedded=False):
         super().__init__(parent)
+        # Decide the surface before constructing styled children. The global
+        # dialog Polish filter otherwise installs a second caption and reserves
+        # its margin before a caller can reparent this picker into a dialog.
+        if embedded:
+            self.setWindowFlags(Qt.WindowType.Widget)
         install_background_host(self,getattr(parent,'background_store',None),'picker')
         self.titles, self.text = list(titles), text
         self.copy = COPY.get(getattr(parent, 'lang', '简体中文'), COPY['简体中文'])

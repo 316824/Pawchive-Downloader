@@ -1652,6 +1652,7 @@ class App(QWidget):
         self._mandatory_update=False;self._update_installing=False
         self._staged_update=None;self._update_runtime_timers={}
         self.queue_scheduler=None; self._queue_scan_entries=[]; self._queue_pending_entries=[]; self._queue_profile=''
+        self._queue_submission_rows=[]; self._queue_submission_active=False
         self._queue_completed_files=0; self._queue_recycle_ids=set(); self._queue_job_ids={}
         self._queue_recycle_pending={}; self._queue_recycle_inflight_ids=set()
         self._queue_recycle_worker=None
@@ -2527,6 +2528,7 @@ class App(QWidget):
         if self._close_when_worker_stops:
             QTimer.singleShot(0,self.close); return
         if self.stop_requested:
+            self._finish_queue_submission(AUX_TEXT[self.lang]['cancelled'])
             self.set_workflow('stopped'); self.status.setText(AUX_TEXT[self.lang]['cancelled'])
             if self.services:self.services.task_finished(False,paused=True)
             return
@@ -2539,6 +2541,7 @@ class App(QWidget):
         if worker is not None: worker.deleteLater()
         self._destination_worker=None; self._destination_callback=None
         self.set_busy_state(False); self.set_workflow('stopped' if self.stop_requested else 'error')
+        self._finish_queue_submission(message,failed=not self.stop_requested)
         self.status.setText(AUX_TEXT[self.lang]['cancelled'] if self.stop_requested else
                            ui_text(self.lang,'准备保存文件夹失败，请选择可写且较短的保存路径'))
         self.log.append(str(message))
@@ -2596,6 +2599,7 @@ class App(QWidget):
         if not self._can_reset_workspace():return False
         if not self._retire_finished_queue():return False
         self._queue_insert_timer.stop(); self._queue_pending_entries=[]
+        self._queue_submission_rows=[]; self._queue_submission_active=False
         self._queue_view_pending=False;self._queue_view_timer.stop()
         self.download_queue.clear_items()
         self._dispose_finished_scan()
@@ -2719,16 +2723,18 @@ class App(QWidget):
 
     def _flush_queue_view(self):
         self._queue_view_pending=False
+        if self._queue_submission_active:
+            return
         scheduler=self.queue_scheduler
         if scheduler is None:
             return
-        self.download_queue.set_items([task.public_copy() for task in scheduler.tasks])
+        self.download_queue.set_items(self._queue_submission_rows+[task.public_copy() for task in scheduler.tasks])
         paused=scheduler.has_paused_tasks
         from ui_i18n import t as ui_text
         self.queue_pause_all_button.setText(ui_text(self.lang,'全部继续' if paused else '全部暂停'))
         failures=sum(t.state=='failed' or bool(t.metadata.get('failure_pinned')) for t in scheduler.tasks)
         self.queue_failures_button.setText(ui_text(self.lang,'失败任务 ({count})',count=failures))
-        self.queue_count.setText(self.ui_text()['queue_count'].format(count=len(scheduler.tasks)))
+        self.queue_count.setText(self.ui_text()['queue_count'].format(count=len(scheduler.tasks)+len(self._queue_submission_rows)))
 
     def _initialize_queue_task_progress(self, task):
         """Seed a restored row from its durable journal before it starts.
@@ -3025,6 +3031,34 @@ class App(QWidget):
         self.set_workflow('error'); self.status.setText(ui_text(self.lang,'图片编号未完成，可重启后继续恢复'))
         self.log.append(str(message))
 
+    def _show_queue_submission(self, entries):
+        """Show accepted albums before network/disk preparation, without starting tasks.
+
+        These lightweight GUI-only snapshots own no journal or worker. The
+        ordinary durable preparation and scheduler remain the sole task owners.
+        IDs survive the handoff so an accepted album never looks unsubmitted.
+        """
+        self._queue_submission_active=True
+        self._queue_submission_rows=[dict(id=entry['id'],title=entry.get('title') or entry['url'],
+            thumbnail=entry.get('image') or entry.get('thumbnail') or '',state='preparing',
+            preparation_only=True) for entry in entries]
+        self._queue_view_timer.stop(); self._queue_view_pending=False
+        self.download_queue.set_bulk_mode(False)
+        self.download_queue.set_items(self._queue_submission_rows)
+        self.queue_count.setText(self.ui_text()['queue_count'].format(count=len(entries)))
+        self.status.setText(ui_text(self.lang,'正在准备下载队列…'))
+
+    def _finish_queue_submission(self, message='', *, failed=False):
+        if not self._queue_submission_active:return
+        self._queue_submission_active=False
+        for row in self._queue_submission_rows:
+            row.update(state='preparation_failed' if failed else 'cancelled',detail=str(message))
+        self.download_queue.set_items(self._queue_submission_rows)
+        # Failed preparation never takes ownership of the previous queue.
+        # Restore its controls as well as its rows, retaining the new error
+        # cards separately so a paused/failed prior batch remains actionable.
+        if self.queue_scheduler is not None:self._flush_queue_view()
+
     def _start_queue(self, entries, profile, _destination=None):
         if self._mandatory_update or self._update_installing:return False
         if self.busy or self._has_queue_recycle_work():
@@ -3034,6 +3068,8 @@ class App(QWidget):
             if not self.path.text().strip(): return False
         entries=[dict(entry) for entry in entries if isinstance(entry,dict) and entry.get('url')]
         if not entries: return False
+        for entry in entries:entry['id']=entry.get('id') or uuid.uuid4().hex
+        if not self._queue_submission_active:self._show_queue_submission(entries)
         self.stop_requested=False
         resuming=all((entry.get('metadata') or {}).get('job_id') for entry in entries)
         if not resuming and any(not isinstance(entry.get('assets'),list) for entry in entries):
@@ -3095,6 +3131,7 @@ class App(QWidget):
         if self._close_when_worker_stops:
             QTimer.singleShot(0,self.close);return
         if self.stop_requested:
+            self._finish_queue_submission(AUX_TEXT[self.lang]['cancelled'])
             self.set_workflow('stopped');return
         self._start_queue(entries,profile,_destination=self._manifest_destination)
 
@@ -3104,6 +3141,7 @@ class App(QWidget):
             QTimer.singleShot(10,lambda:self._manifest_failed(message));return
         if worker is not None:worker.deleteLater()
         self._manifest_worker=None;self.set_busy_state(False);self.set_workflow('stopped' if self.stop_requested else 'error')
+        self._finish_queue_submission(message,failed=not self.stop_requested)
         self.log.append(str(message));self.status.setText(ui_text(self.lang,'准备下载失败'))
         if callable(getattr(self.services,'task_finished',None)):self.services.task_finished(False,error=message,paused=self.stop_requested)
         if self._close_when_worker_stops:QTimer.singleShot(0,self.close)
@@ -3115,6 +3153,7 @@ class App(QWidget):
         if worker is not None: worker.deleteLater()
         self._queue_preparation=None
         self.set_busy_state(False); self.set_workflow('stopped' if self.stop_requested else 'error')
+        self._finish_queue_submission(message,failed=not self.stop_requested)
         self.status.setText(ui_text(self.lang,'准备下载失败')); self.log.append(str(message))
         if callable(getattr(self.services,'task_finished',None)):self.services.task_finished(False,error=message,paused=self.stop_requested)
         if self._close_when_worker_stops: QTimer.singleShot(0,self.close)
@@ -3165,6 +3204,7 @@ class App(QWidget):
         if self._close_when_worker_stops:
             self.set_busy_state(False); QTimer.singleShot(0,self.close); return
         if self.stop_requested:
+            self._finish_queue_submission(AUX_TEXT[self.lang]['cancelled'])
             self.set_busy_state(False); self.set_workflow('stopped')
             if callable(getattr(self.services,'task_finished',None)):self.services.task_finished(False,paused=True)
             return
@@ -3183,6 +3223,7 @@ class App(QWidget):
             return
         if not self._retire_finished_queue():
             self._queue_prepare_failed('Previous download threads have not finished.');return
+        self._queue_submission_rows=[]; self._queue_submission_active=False
         self._dispose_finished_scan()
         skipped=[entry for entry in entries if (entry.get('metadata') or {}).get('all_files_existing')]
         pending=[entry for entry in entries if not (entry.get('metadata') or {}).get('all_files_existing')]
@@ -3390,6 +3431,7 @@ class App(QWidget):
         self.log.append(str(message))
 
     def handle_queue_action(self, item_id, action):
+        if self._queue_submission_active:return
         if self._mandatory_update or self._update_installing:return
         scheduler=self.queue_scheduler
         if scheduler is None:
@@ -3411,6 +3453,7 @@ class App(QWidget):
         self._queue_view()
 
     def toggle_queue_pause_all(self):
+        if self._queue_submission_active:return
         if self._mandatory_update or self._update_installing:return
         scheduler=self.queue_scheduler
         if scheduler is None: return
@@ -3422,6 +3465,7 @@ class App(QWidget):
         self._queue_view()
 
     def retry_all_failed(self):
+        if self._queue_submission_active:return
         if self._mandatory_update or self._update_installing:return
         if self.queue_scheduler is None: return
         if any(t.state=='failed' for t in self.queue_scheduler.tasks):
@@ -3436,6 +3480,7 @@ class App(QWidget):
         finally: dialog.deleteLater()
 
     def handle_queue_reorder(self, order):
+        if self._queue_submission_active:return
         if self.queue_scheduler is not None:
             self.queue_scheduler.set_order(order)
             self._queue_view()
@@ -3444,6 +3489,7 @@ class App(QWidget):
         self._queue_selected_ids=[str(item_id) for item_id in item_ids or []]
 
     def handle_queue_selection_action(self, action):
+        if self._queue_submission_active:return
         scheduler=self.queue_scheduler
         selected=list(self._queue_selected_ids)
         if scheduler is None or not selected:

@@ -20,7 +20,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QVBoxLayout
 
 import download_pawchive_images as desktop
-from window_chrome import install_window_chrome
+from window_chrome import WindowChrome, install_window_chrome
 
 
 class WindowInputIsolationTests(unittest.TestCase):
@@ -174,6 +174,48 @@ class WindowInputIsolationTests(unittest.TestCase):
         self.assertTrue(dialog.isMaximized())
         bar.toggle_maximized()
         self.assertFalse(dialog.isMaximized())
+
+    def test_chrome_installer_leaves_embedded_dialog_as_content(self):
+        dialog = self.dialog()
+        dialog.setWindowFlags(Qt.WindowType.Widget)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.addWidget(QLabel('Embedded content'))
+        dialog.ensurePolished()
+        self.assertIsNone(install_window_chrome(dialog))
+        self.assertFalse(hasattr(dialog, '_pawchive_window_chrome'))
+        self.assertEqual(layout.contentsMargins().top(), 8)
+        self.assertIs(dialog.window(), self.window)
+
+    def test_update_preview_has_one_caption_and_preserves_picker_selection(self):
+        from app_state import AppState
+        from subscription_preview import UpdatePreviewDialog
+        from subscriptions import SubscriptionStore
+        state = AppState(Path(self.temp.name)/'subscription-state')
+        self.addCleanup(state.close)
+        store = SubscriptionStore(state)
+        profile = 'https://pawchive.pw/fanbox/user/1234'
+        store.add(profile, baseline_ts=1)
+        posts = [dict(url=profile+f'/post/{index}', title=f'New {index}',
+                      timestamp=index, image_url='') for index in (2, 3)]
+        store.set_baseline(profile, 3, posts=posts, unread=True)
+        before = store.get(profile)
+        dialog = UpdatePreviewDialog(self.window, profile, store=store)
+        self.dialogs.append(dialog)
+        dialog.show()
+        for _ in range(3):
+            self.qt.processEvents()
+        picker = dialog.picker
+        self.assertFalse(picker.isWindow())
+        self.assertIs(picker.window(), dialog)
+        self.assertFalse(hasattr(picker, '_pawchive_window_chrome'))
+        self.assertEqual(picker.layout().contentsMargins().top(), 24)
+        self.assertEqual(len(dialog.findChildren(WindowChrome)), 1)
+        self.assertTrue(dialog._pawchive_window_chrome.close.isVisible())
+        self.assertEqual(len(picker.selected), 2)
+        QTest.mouseClick(picker.cards[0].check, Qt.MouseButton.LeftButton)
+        self.assertEqual(len(picker.selected), 1)
+        self.assertEqual(store.get(profile), before)
 
     def test_caption_tooltips_inherit_the_selected_app_language(self):
         self.window.set_lang('English')

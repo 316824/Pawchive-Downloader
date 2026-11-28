@@ -8,7 +8,7 @@ import tempfile
 import weakref
 
 from PySide6.QtCore import QObject,QThread,QTimer,QRect,QPoint,Qt,Signal,Slot,QCoreApplication
-from PySide6.QtWidgets import QDialog,QLabel,QPushButton,QVBoxLayout,QCheckBox
+from PySide6.QtWidgets import QDialog,QLabel,QPushButton,QVBoxLayout,QCheckBox,QMessageBox
 
 from background_ui import install_background_host
 from feature_text import LANGUAGES
@@ -16,7 +16,7 @@ from post_picker import PostPicker
 from popular_features import (ImageBytesWorker,_preview_pixmap,_PREVIEW_LOCK,
                               _ACTIVE_PREVIEWS)
 from subscriptions import SubscriptionStore,fetch_latest
-from ui_i18n import t
+from ui_i18n import t,localize_dialog
 
 _POOLS=set()
 
@@ -30,11 +30,44 @@ _COPY={
  'all':('全选','全選','Select all','すべて選択'),
  'none':('全不选','全不選','Select none','すべて解除'),
  'top':('回到顶部','回到頂端','Back to top','先頭に戻る'),
+ 'busy':('当前任务仍在处理中，这些图集尚未加入下载队列。请等待当前任务结束后重试。','目前的工作仍在處理中，這些圖集尚未加入下載佇列。請等候目前的工作結束後重試。','These collections have not been added to the queue. Please wait for the current task to finish and try again.','現在の処理が完了していないため、コレクションはキューに追加されていません。完了後に再試行してください。'),
+ 'updating':('软件更新尚未处理完成，这些图集尚未加入下载队列。请完成更新后重试。','軟體更新尚未處理完成，這些圖集尚未加入下載佇列。請完成更新後重試。','These collections have not been added to the queue. Please finish the software update and try again.','ソフトウェアの更新が完了していないため、コレクションはキューに追加されていません。更新後に再試行してください。'),
+ 'not_added':('这些图集未能加入下载队列。请查看主界面提示后重试。','這些圖集未能加入下載佇列。請查看主畫面的提示後重試。','These collections could not be added to the queue. Check the main window for details and try again.','コレクションをキューに追加できませんでした。メイン画面のメッセージを確認して再試行してください。'),
 }
 
 
 def _copy(language,key):
     return _COPY[key][LANGUAGES.index(language) if language in LANGUAGES else 0]
+
+
+def _queue_block_reason(parent):
+    if getattr(parent,'_mandatory_update',False) or getattr(parent,'_update_installing',False):
+        return 'updating'
+    recycling=getattr(parent,'_has_queue_recycle_work',None)
+    if getattr(parent,'busy',False) or (callable(recycling) and recycling()):
+        return 'busy'
+    return ''
+
+
+def _show_queue_rejection(parent,reason,*,preserve_status=False):
+    """Report a rejected handoff without another nested event loop."""
+    from shiboken6 import isValid
+    language=getattr(parent,'lang','简体中文');message=_copy(language,reason)
+    status=getattr(parent,'status',None)
+    if status is not None and not preserve_status:status.setText(message)
+    notice=getattr(parent,'_subscription_queue_notice',None)
+    if notice is None or not isValid(notice):
+        notice=QMessageBox(parent)
+        notice.setWindowTitle(_copy(language,'title'))
+        notice.setIcon(QMessageBox.Icon.Information)
+        notice.setStandardButtons(QMessageBox.StandardButton.Ok)
+        notice.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose,True)
+        # Keep the wrapper alive while open(), including test/script hosts
+        # without the desktop's global dialog event filter.
+        parent._subscription_queue_notice=notice
+    notice.setText(message)
+    localize_dialog(notice,language)
+    notice.open()
 
 
 class _UpdatesWorker(QThread):
@@ -200,8 +233,8 @@ class UpdatePreviewDialog(QDialog):
                   no_direct='',cancel=t(self.lang,'取消'),select_all=_copy(self.lang,'all'),
                   select_none=_copy(self.lang,'none'),back_top=_copy(self.lang,'top'))
         factory=getattr(self.parent_window,'checkbox_factory',QCheckBox)
-        self.picker=PostPicker(self.parent_window,[dict(post) for post in posts],factory,text)
-        self.picker.setWindowFlags(Qt.WindowType.Widget);self.picker.setParent(self)
+        self.picker=PostPicker(self.parent_window,[dict(post) for post in posts],factory,text,embedded=True)
+        self.picker.setParent(self)
         self.layout_box.insertWidget(0,self.picker,1)
         self.picker.confirm_button.clicked.disconnect()
         self.picker.confirm_button.clicked.connect(self.accept)
@@ -262,13 +295,24 @@ def open_update_preview(parent,profile):
     finally:dialog.deleteLater()
     started=False
     try:
+        # A subscription window can stay open while an existing transfer runs.
+        # Browsing is safe; changing its main-panel settings is not.
+        reason=_queue_block_reason(parent)
+        if reason:
+            _show_queue_rejection(parent,reason);return False
         from download_plan import ask_download_plan
         plan=ask_download_plan(parent,profile,updates_after=0)
         if plan is None:return False
+        # The nested settings dialog processes Qt events, so scheduled work or
+        # an update may have started since the first check.
+        reason=_queue_block_reason(parent)
+        if reason:
+            _show_queue_rejection(parent,reason);return False
         parent._apply_download_plan(plan,profile)
         parent._next_record_artist=True
         for entry in entries:entry.setdefault('content_mode',plan.get('content_mode','all'))
         started=bool(parent._start_queue(entries,profile))
+        if not started:_show_queue_rejection(parent,'not_added',preserve_status=True)
         return started
     finally:
         if not started:

@@ -334,6 +334,11 @@ def run(window_class, output):
                     if preview.picker is None or [entry['url'] for entry in preview.picker.titles] != [pending[0]['url']]:
                         raise RuntimeError('The subscription preview must contain only pending update collections.')
                     preview.grab()
+                    from window_chrome import WindowChrome
+                    if preview.picker.isWindow() or preview.picker.findChildren(WindowChrome):
+                        raise RuntimeError('An embedded update picker must not install another window caption.')
+                    if len(preview.findChildren(WindowChrome))!=1:
+                        raise RuntimeError('An update preview must have exactly one outer window caption.')
                 finally:
                     preview.reject();preview.deleteLater()
                 if preview_root.exists() or window.subscription_store.get(artist)['update_count'] != 1:
@@ -393,7 +398,7 @@ def run(window_class, output):
                     'mandatory update modality and frozen x64 executable validation',
                     'collapsed-by-default logs and persistent expand control',
                     'artist archive count and separate unread marker',
-                    'pending subscription preview and disposable cache',
+                    'single-caption pending subscription preview and disposable cache',
                     'queue bulk mode and hidden-by-default cover checkbox',
                     'large recycle CoverCards and cross-card select-all',
                     'background nonempty-file check retaining immutable numbering'])

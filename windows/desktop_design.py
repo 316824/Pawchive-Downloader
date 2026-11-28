@@ -114,6 +114,15 @@ for _language,_captions in {
     COPY[_language].update(zip(('queue_bulk_select','queue_bulk_cancel','queue_bulk_delete','queue_select_task'),_captions))
 
 
+for _language,_captions in {
+    '简体中文':('正在准备','准备失败'),
+    '繁體中文':('正在準備','準備失敗'),
+    'English':('Preparing','Preparation failed'),
+    '日本語':('準備中','準備失敗'),
+}.items():
+    COPY[_language].update(zip(('queue_preparing','queue_prepare_failed'),_captions))
+
+
 class ArtistArchiveButton(QPushButton):
     """The count owns its width; unread state has its own corner marker."""
     def __init__(self,parent=None):
@@ -428,7 +437,14 @@ class QueueItemWidget(QFrame):
             self.progress.setValue(progress)
         self.percent.setText(f'{progress}%')
         status = str(self._item_value(item, 'status', 'state', default='queued') or 'queued').lower()
-        if status == 'running':
+        preparing = bool(self._item_value(item, 'preparation_only', default=False))
+        self.selection_check.setEnabled(not preparing)
+        if status == 'preparing':
+            self._status_key = 'queue_preparing'
+        elif status == 'preparation_failed':
+            self._status_key = 'queue_prepare_failed'
+            status = 'failed'
+        elif status == 'running':
             self._status_key = 'queue_running'
         elif status in {'paused', 'pause', 'pausing'}:
             self._status_key = 'queue_paused'
@@ -452,15 +468,15 @@ class QueueItemWidget(QFrame):
             detail = f'{detail} · {int(files_current or 0)}/{int(files_total)} files' if detail else f'{int(files_current or 0)}/{int(files_total)} files'
         self.detail.setText(str(detail))
         self.thumbnail.set_failed(status == 'failed')
-        self.pause_button.setVisible(status in {'running', 'paused'})
+        self.pause_button.setVisible(not preparing and status in {'running', 'paused'})
         labels = COPY.get(self.language, COPY['简体中文'])
         self.pause_button.setToolTip(labels['queue_pause'] if status == 'running' else labels['queue_resume'])
         self.pause_button.setAccessibleName(self.pause_button.toolTip())
         self.pause_button.setText('Ⅱ' if status == 'running' else '▶')
         # Failed, paused and previously cancelled rows must still offer cancel:
         # an earlier recycle-bin write can fail and needs a user retry.
-        self.cancel_button.setVisible(status not in {'completed','complete'})
-        self.retry_button.setVisible(status in {'failed'})
+        self.cancel_button.setVisible(not preparing and status not in {'completed','complete'})
+        self.retry_button.setVisible(not preparing and status in {'failed'})
         if self.property('queueState') != status:
             self.setProperty('queueState', status)
             self._polish()

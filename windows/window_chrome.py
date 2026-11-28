@@ -187,8 +187,10 @@ class WindowChrome(QFrame):
 
 
 def install_window_chrome(window: QWidget, *, title: str | None = None,
-                          controls: str | None = None) -> WindowChrome:
-    """Apply shared rounded chrome once and return its caption widget."""
+                          controls: str | None = None) -> WindowChrome | None:
+    """Decorate actual windows, never a dialog embedded as ordinary content."""
+    if not window.isWindow():
+        return None
     existing = getattr(window, '_pawchive_window_chrome', None)
     if controls is not None:
         window.setProperty('pawchiveChromeControls', controls)

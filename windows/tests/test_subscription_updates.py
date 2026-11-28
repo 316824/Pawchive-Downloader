@@ -18,7 +18,7 @@ if os.name=='nt': ctypes.windll.kernel32.SetErrorMode(0x8003)
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QObject,QThread,Signal,Slot,QCoreApplication,QEvent
 from PySide6.QtGui import QImage,QColor
-from PySide6.QtWidgets import QApplication,QWidget,QComboBox,QDialog
+from PySide6.QtWidgets import QApplication,QWidget,QComboBox,QDialog,QLabel,QMessageBox
 from app_state import AppState
 from artist_migration import export_code,import_code,decode_code,MigrationError
 from subscriptions import SubscriptionStore,SubscriptionCheckWorker,fetch_latest,parse_site_datetime
@@ -74,6 +74,7 @@ class Parent(QWidget):
             text='#edf3ff',muted='#8995b0',accent='#a5b3fa',button='#a5b3fa',
             button_text='#11151c',hover='#272d41')
         self.content_combo=QComboBox(self);self.content_combo.addItem('all','all')
+        self.status=QLabel(self);self.busy=False
         self.queued=[];self.plans=[];self.badges=0
     def refresh_subscription_badge(self):self.badges+=1
     def _apply_download_plan(self,*values):self.plans.append(values)
@@ -272,6 +273,67 @@ class SubscriptionUpdateTests(unittest.TestCase):
             self.assertFalse(preview.open_update_preview(parent,PROFILE))
         self.assertFalse(parent.queued);self.assertEqual(self.store.get(PROFILE),before)
         self.assertFalse(list(self.root.glob('subscription-*.png')))
+
+    def test_busy_update_and_recycle_handoffs_do_not_change_settings_or_clear_updates(self):
+        self.seed();before=self.store.get(PROFILE)
+        def select(dialog):
+            dialog.accept();return QDialog.DialogCode.Accepted
+        for field in ('busy','_mandatory_update','_update_installing','recycling'):
+            with self.subTest(field=field):
+                parent=self.parent()
+                if field=='recycling':parent._has_queue_recycle_work=lambda:True
+                else:setattr(parent,field,True)
+                with patch.object(preview.UpdatePreviewDialog,'exec',new=select),patch(
+                        'download_plan.ask_download_plan') as plan:
+                    self.assertFalse(preview.open_update_preview(parent,PROFILE))
+                plan.assert_not_called()
+                self.assertFalse(parent.queued);self.assertFalse(parent.plans)
+                self.assertEqual(self.store.get(PROFILE),before)
+                notice=parent._subscription_queue_notice
+                self.assertTrue(notice.isVisible())
+                self.assertEqual(notice.text(),parent.status.text())
+                self.assertIn('尚未加入下载队列',notice.text())
+                notice.accept()
+
+    def test_handoff_rechecks_after_nested_settings_before_applying_plan(self):
+        self.seed();parent=self.parent();before=self.store.get(PROFILE)
+        def select(dialog):
+            dialog.accept();return QDialog.DialogCode.Accepted
+        def settings(*args,**kwargs):
+            parent.busy=True
+            return {'content_mode':'all'}
+        with patch.object(preview.UpdatePreviewDialog,'exec',new=select),patch(
+                'download_plan.ask_download_plan',side_effect=settings):
+            self.assertFalse(preview.open_update_preview(parent,PROFILE))
+        self.assertFalse(parent.queued);self.assertFalse(parent.plans)
+        self.assertEqual(self.store.get(PROFILE),before)
+        parent._subscription_queue_notice.accept()
+
+    def test_unexpected_queue_rejection_is_visible_and_preserves_detailed_error(self):
+        self.seed();parent=self.parent()
+        def select(dialog):
+            dialog.accept();return QDialog.DialogCode.Accepted
+        parent.status.setText('The saved download plan changed.')
+        with patch.object(preview.UpdatePreviewDialog,'exec',new=select),patch(
+                'download_plan.ask_download_plan',return_value={'content_mode':'all'}),patch.object(
+                parent,'_start_queue',return_value=False):
+            self.assertFalse(preview.open_update_preview(parent,PROFILE))
+        self.assertIn('未能加入下载队列',parent._subscription_queue_notice.text())
+        self.assertEqual(parent.status.text(),'The saved download plan changed.')
+        parent._subscription_queue_notice.accept()
+
+    def test_rejection_notice_reuses_live_window_and_localizes_all_languages(self):
+        parent=self.parent()
+        for language in ('简体中文','繁體中文','English','日本語'):
+            parent.lang=language
+            preview._show_queue_rejection(parent,'busy')
+            notice=parent._subscription_queue_notice
+            preview._show_queue_rejection(parent,'updating')
+            self.assertIs(parent._subscription_queue_notice,notice)
+            self.assertEqual(len(parent.findChildren(QMessageBox)),1)
+            self.assertEqual(notice.text(),preview._copy(language,'updating'))
+            self.assertEqual(notice.button(QMessageBox.StandardButton.Ok).text(),preview.t(language,'确定'))
+        parent._subscription_queue_notice.accept()
 
     def test_migration_roundtrip_preserves_pending_day_and_completed_urls(self):
         self.seed();self.store.advance_download(PROFILE,300,post_urls=[post(3,300)['url']])
