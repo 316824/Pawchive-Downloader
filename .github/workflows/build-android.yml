@@ -2,10 +2,21 @@ name: Build Pawchive Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "构建成功后发布到 Android 专属 Release（供公众长期下载）"
+        type: boolean
+        default: false
+      release_tag:
+        description: "仅发布时填写，例如 Android-v1.0.1；不得复用已上传同名附件的版本"
+        type: string
+        default: ""
   push:
     branches: [main]
     paths:
       - "main.py"
+      - "mobile_storage.py"
+      - "android/**"
       - ".github/workflows/build-android.yml"
       - "scripts/**"
 
@@ -17,6 +28,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
+      - name: Validate optional Android publication tag
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^Android-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Use an Android-only version tag such as Android-v1.0.1."; exit 1;
+          }
+
       - name: Get project files
         uses: actions/checkout@v4
 
@@ -25,6 +45,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Check mobile packaging tests
+        run: python3 -m unittest discover -s scripts -p 'test*android*.py'
 
       - name: Install Python
         uses: actions/setup-python@v5
@@ -47,7 +70,7 @@ jobs:
       - name: Download Android SDK and NDK
         run: |
           PYSIDE_SETUP="$RUNNER_TEMP/pyside-setup"
-          git clone --depth 1 --branch 6.12 https://code.qt.io/pyside/pyside-setup.git "$PYSIDE_SETUP"
+          git clone --depth 1 --branch v6.12.0 https://code.qt.io/pyside/pyside-setup.git "$PYSIDE_SETUP"
           python -m pip install -r "$PYSIDE_SETUP/tools/cross_compile_android/requirements.txt"
           # The setup helper imports packaging.version, but it is not included
           # in every resolved requirements set.
@@ -83,6 +106,7 @@ jobs:
           echo "SHIBOKEN_WHEEL=$SHIBOKEN_WHEEL" >> "$GITHUB_ENV"
           pyside6-android-deploy --init --force --keep-deployment-files \
             --name pawchivedownloader \
+            --extra-ignore-dirs windows,scripts,docs,tests,android/tests,android/recipes,release,.android-build \
             --wheel-pyside "$PYSIDE_WHEEL" \
             --wheel-shiboken "$SHIBOKEN_WHEEL"
 
@@ -112,15 +136,29 @@ jobs:
         run: |
           mapfile -d '' APK_FILES < <(find . -type f -name '*-release.apk' -print0)
           test "${#APK_FILES[@]}" -gt 0 || { echo "Signed release APK not found"; exit 1; }
+          mkdir -p android-release
+          NDK_PATH="$(python -c 'import configparser; c=configparser.ConfigParser(interpolation=None); c.read("buildozer.spec"); print(c["app"]["android.ndk_path"])')"
+          SDK_PATH="$(python -c 'import configparser; c=configparser.ConfigParser(interpolation=None); c.read("buildozer.spec"); print(c["app"]["android.sdk_path"])')"
+          APKSIGNER="$(find "$SDK_PATH/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
+          test -n "$APKSIGNER" || { echo "Android APK signature verifier not found"; exit 1; }
+          REFERENCE_SHA="$(sha256sum "${APK_FILES[0]}" | cut -d' ' -f1)"
           for apk in "${APK_FILES[@]}"; do
-            python scripts/check_android_package.py --apk "$apk"
+            test "$(sha256sum "$apk" | cut -d' ' -f1)" = "$REFERENCE_SHA" || {
+              echo "Multiple different release APKs found; refusing to publish an ambiguous output."; exit 1;
+            }
+            "$APKSIGNER" verify --verbose "$apk"
+            python scripts/check_android_package.py --apk "$apk" --min-sdk 31
+            python scripts/check_android_compatibility.py --apk "$apk" --ndk "$NDK_PATH" --api 31 \
+              --output android-release/native-api-31-check.json
           done
+          cp "${APK_FILES[0]}" android-release/PawchiveDownloader-Android-arm64-v8a.apk
+          (cd android-release && sha256sum PawchiveDownloader-Android-arm64-v8a.apk > PawchiveDownloader-Android-arm64-v8a.apk.sha256)
 
       - name: Upload signed APK
         uses: actions/upload-artifact@v4
         with:
           name: PawchiveDownloader-release-APK
-          path: "**/*-release.apk"
+          path: "android-release/*"
           if-no-files-found: error
           retention-days: 90
 
@@ -131,6 +169,41 @@ jobs:
           本次签名 APK 位于本运行页面底部的 **PawchiveDownloader-release-APK** 构建产物中。
           下载 Actions 构建产物需要登录 GitHub；产物最长保留 90 天，并受仓库策略限制。
           **Success 不代表 APK 永久可下载。** 若 Artifacts 显示 “—”，请从最新 main 使用 Run workflow 重新构建。
-          面向所有用户发布时，请将 ZIP 内的 `*-release.apk` 上传到对应 GitHub Release 的 Assets；
+          面向所有用户发布时，请将 ZIP 内的 `PawchiveDownloader-Android-arm64-v8a.apk` 上传到对应 GitHub Release 的 Assets；
           Release 附件不受 Actions 构建产物保留期影响，用户也无需为下载公开 Release 附件登录。
+          手动运行时，可勾选 **publish_release** 并填写 `Android-vX.Y.Z` 格式的 **release_tag**，
+          构建成功后自动将 APK 和 SHA256 发布到该 Android 专属 Release，Windows 的 Latest 标记保持不变。
           EOF
+
+  publish:
+    name: Publish Android APK for long-term downloads
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the validated signed APK
+        uses: actions/download-artifact@v4
+        with:
+          name: PawchiveDownloader-release-APK
+          path: android-release
+
+      - name: Create Android release and attach APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          [[ "$RELEASE_TAG" =~ ^Android-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if ! gh release view "$RELEASE_TAG" --repo "$GH_REPO" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GH_REPO" --target "$SOURCE_COMMIT" \
+              --title "Pawchive Downloader Android ${RELEASE_TAG#Android-}" --latest=false \
+              --notes "Android 12 及以上，ARM64。下载 APK 安装；同名 SHA256 文件用于核对完整性。此 Android 版本不会改变 Windows 最新版入口。"
+          fi
+          # No --clobber: never replace a previously published APK silently.
+          gh release upload "$RELEASE_TAG" --repo "$GH_REPO" \
+            android-release/PawchiveDownloader-Android-arm64-v8a.apk \
+            android-release/PawchiveDownloader-Android-arm64-v8a.apk.sha256 \
+            android-release/native-api-31-check.json

@@ -14,7 +14,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 from urllib.request import Request, urlopen
 
-from PySide6.QtCore import Qt, QDir, QFile, QFileInfo, QStandardPaths, QThread, QUrl, Signal
+from PySide6.QtCore import Qt, QSettings, QStandardPaths, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSpinBox, QVBoxLayout, QWidget,
 )
+from mobile_storage import validate_destination, export_files, error_text, release_thread_jni, WRITE_DENIED
 
 BASE_URL = "https://pawchive.pw"
 USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128 Mobile Safari/537.36"
@@ -342,30 +343,43 @@ class ExportWorker(QThread):
     done = Signal()
     failed = Signal(str)
 
-    def __init__(self, source: Path, destination: QUrl):
-        super().__init__(); self.source = source; self.destination = destination
+    def __init__(self, source: Path, destination: QUrl, completed=None):
+        super().__init__(); self.source = source; self.destination = QUrl(destination)
+        self.completed=completed if completed is not None else {}
 
     def run(self):
         try:
-            root = self.destination.toLocalFile() if self.destination.isLocalFile() else self.destination.toString(QUrl.ComponentFormattingOption.FullyEncoded)
-            files = [p for p in self.source.rglob("*") if p.is_file() and not p.name.endswith(".part")]
-            for index, src in enumerate(files, 1):
-                relative = src.relative_to(self.source).as_posix()
-                target_dir = str(QDir(root).filePath(str(Path(relative).parent))) if "/" in relative else root
-                if "/" in relative and not QDir().mkpath(target_dir):
-                    raise RuntimeError(f"无法创建目录：{relative}")
-                filename = Path(relative).name
-                target = str(QDir(target_dir).filePath(filename))
-                stem, suffix = Path(filename).stem, Path(filename).suffix
-                number = 2
-                while QFileInfo(target).exists():
-                    target = str(QDir(target_dir).filePath(f"{stem} ({number}){suffix}")); number += 1
-                if not QFile.copy(str(src), target):
-                    raise RuntimeError(f"无法保存文件：{relative}")
-                self.progress.emit(index, len(files))
+            export_files(self.source,self.destination,self.progress.emit,self.isInterruptionRequested,self.completed)
             self.done.emit()
         except Exception as exc:
-            self.failed.emit(str(exc))
+            self.failed.emit(error_text(exc))
+        finally:release_thread_jni()
+
+
+class DestinationWorker(QThread):
+    ready = Signal(QUrl)
+    failed = Signal(str)
+
+    def __init__(self,destination):
+        super().__init__();self.destination=QUrl(destination)
+
+    def run(self):
+        try:
+            validate_destination(self.destination,self.isInterruptionRequested)
+            self.ready.emit(self.destination)
+        except Exception as exc:self.failed.emit(error_text(exc))
+        finally:release_thread_jni()
+
+
+class CleanupWorker(QThread):
+    done = Signal()
+
+    def __init__(self,paths):
+        super().__init__();self.paths=tuple(paths)
+
+    def run(self):
+        for path in self.paths:shutil.rmtree(path,ignore_errors=True)
+        self.done.emit()
 
 
 class PostSelectionDialog(QDialog):
@@ -403,9 +417,17 @@ class PostSelectionDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self,settings=None):
         super().__init__(); self.setWindowTitle("Pawchive 下载器"); self.resize(430, 850)
         self.setMinimumSize(320, 520); self.destination = QUrl(); self.worker = None; self.scanner = None; self.exporter = None
+        self.settings=settings if settings is not None else QSettings('Pawchive','PawchiveDownloaderAndroid')
+        self.destination_worker=None;self._folder_dialog=None;self._threads=set();self._closing=False
+        self._destination_busy=False;self._download_active=False;self._destination_timed_out=False
+        self._unsaved_stage=None;self._exported_files={}
+        self._destination_timeout=QTimer(self);self._destination_timeout.setSingleShot(True)
+        self._destination_timeout.setInterval(15000);self._destination_timeout.timeout.connect(self._destination_slow)
+        self._close_timer=QTimer(self);self._close_timer.setInterval(50)
+        self._close_timer.timeout.connect(self._try_close)
         self.cache_root = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation) or tempfile.gettempdir())
         self.cache_root.mkdir(parents=True, exist_ok=True)
         self.setStyleSheet("""
@@ -442,22 +464,108 @@ class MainWindow(QMainWindow):
         root.addWidget(options)
         self.start = QPushButton("开始下载"); self.start.setStyleSheet("QPushButton{background:#34a8c2;color:#07161b;font-weight:700;border:0;font-size:17px;min-height:34px}"); self.start.clicked.connect(self.begin); root.addWidget(self.start)
         self.status = QLabel("准备就绪"); self.status.setWordWrap(True); root.addWidget(self.status)
+        self.retry_save=QPushButton('重试保存已下载文件');self.retry_save.clicked.connect(self.retry_export)
+        root.addWidget(self.retry_save);self.retry_save.hide()
         self.progress = QProgressBar(); self.progress.setRange(0, 100); self.progress.setValue(0); root.addWidget(self.progress)
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setPlaceholderText("下载日志"); root.addWidget(self.log, 1)
         controls = QHBoxLayout(); self.pause = QPushButton("暂停扫描"); self.resume = QPushButton("继续扫描"); self.finish_scan = QPushButton("结束扫描")
         for button in (self.pause, self.resume, self.finish_scan): controls.addWidget(button)
         root.addLayout(controls); self.pause.setEnabled(False); self.resume.setEnabled(False); self.finish_scan.setEnabled(False)
         self.pause.clicked.connect(self.pause_scanning); self.resume.clicked.connect(self.resume_scanning); self.finish_scan.clicked.connect(self.finish_scanning)
+        self._saved_destination=self.settings.value('destination_uri','',type=str)
+        if self._saved_destination:QTimer.singleShot(0,self._restore_destination)
+
+    @Slot()
+    def _restore_destination(self):
+        self._folder_chosen(QUrl(self._saved_destination))
 
     def choose_folder(self):
-        start = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
-        url = QFileDialog.getExistingDirectoryUrl(self, "选择图片保存文件夹", QUrl.fromLocalFile(start))
-        if not url.isEmpty():
-            self.destination = url
-            label = url.fileName() or url.toString()
-            self.folder_label.setText(label)
+        if self._closing or self._download_active or self._folder_dialog is not None:return
+        if self._destination_busy:
+            self.status.setText('目录仍在响应中，请稍候或选择手机本地文件夹。');return
+        picker=QFileDialog(self,'选择图片保存文件夹')
+        picker.setFileMode(QFileDialog.FileMode.Directory)
+        # AcceptSave changes Android's intent to ACTION_CREATE_DOCUMENT, even
+        # with Directory. Keep OPEN_DOCUMENT_TREE and persist WRITE in worker.
+        picker.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
+        picker.setOption(QFileDialog.Option.ShowDirsOnly,True)
+        picker.setSupportedSchemes(['file','content'])
+        if not self.destination.isEmpty():picker.setDirectoryUrl(self.destination)
+        self._folder_dialog=picker;self.browse.setEnabled(False);self.start.setEnabled(False)
+        picker.urlSelected.connect(self._folder_chosen)
+        picker.finished.connect(self._folder_picker_closed)
+        picker.open()
+
+    @Slot(int)
+    def _folder_picker_closed(self,*_):
+        picker=self._folder_dialog;self._folder_dialog=None
+        if picker is not None:picker.deleteLater()
+        if not self._destination_busy and not self._closing:self.set_idle()
+
+    @Slot(QUrl)
+    def _folder_chosen(self,url):
+        # A URI is copied here; no probing, filesystem conversion, grant
+        # validation or directory creation takes place on the GUI thread.
+        if self._closing or self._download_active or self._destination_busy or url.isEmpty():return
+        self._destination_busy=True;self._destination_timed_out=False
+        self.browse.setEnabled(False);self.start.setEnabled(False)
+        self.status.setText('正在验证所选目录的写入权限…')
+        worker=DestinationWorker(url);self.destination_worker=worker
+        worker.ready.connect(self._destination_ready);worker.failed.connect(self._destination_failed)
+        self._destination_timeout.start();self._start_thread(worker)
+
+    @Slot(QUrl)
+    def _destination_ready(self,url):
+        if self._closing or self._destination_timed_out:return
+        self.destination=QUrl(url)
+        self.settings.setValue('destination_uri',url.toString(QUrl.ComponentFormattingOption.FullyEncoded))
+        self.folder_label.setText(url.fileName() or url.toDisplayString())
+        self.status.setText('保存位置已设置，可以开始下载。')
+
+    @Slot(str)
+    def _destination_failed(self,message):
+        if self._closing:return
+        self.destination=QUrl();self.folder_label.setText('尚未选择保存位置')
+        self.status.setText(WRITE_DENIED);self.log.appendPlainText(message)
+
+    def _destination_slow(self):
+        if not self._destination_busy or self._closing:return
+        self._destination_timed_out=True;self.destination=QUrl()
+        self.folder_label.setText('尚未选择保存位置')
+        self.status.setText('无法写入该目录，请选择其他文件夹（目录服务响应超时，正在等待其安全结束）。')
+        if self.destination_worker is not None:self.destination_worker.requestInterruption()
+
+    def _start_thread(self,worker):
+        worker.setParent(self);self._threads.add(worker)
+        worker.finished.connect(self._thread_finished)
+        worker.start()
+
+    @Slot()
+    def _thread_finished(self):
+        # Keep every native worker alive until QThread.finished, including a
+        # previous scanner while the download/export successor starts.
+        worker=self.sender()
+        self._retire_thread(worker)
+
+    def _retire_thread(self,worker):
+        if worker.isRunning():
+            QTimer.singleShot(10,lambda:self._retire_thread(worker));return
+        if worker is self.destination_worker:
+            self._destination_timeout.stop();self._destination_busy=False;self.destination_worker=None
+            if not self._closing:self.set_idle()
+        self._threads.discard(worker)
+        for name in ('scanner','worker','exporter'):
+            if getattr(self,name,None) is worker:setattr(self,name,None)
+        worker.deleteLater()
+        if not self._closing:self._refresh_retry_controls()
+        if self._closing:QTimer.singleShot(0,self._try_close)
+
+    def _try_close(self):
+        if self._closing and not any(thread.isRunning() for thread in self._threads):
+            self._close_timer.stop();self.close()
 
     def begin(self):
+        if self._closing or self._destination_busy or self._folder_dialog is not None or self._download_active or self._unsaved_stage is not None:return
         profile = self.profile.text().strip().rstrip("/")
         if not PROFILE_RE.fullmatch(profile):
             QMessageBox.warning(self, "链接无效", "请输入 Pawchive 上完整的画师主页链接。")
@@ -466,11 +574,12 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "选择保存位置", "请先选择图片保存文件夹。")
             return
         self.profile.setEnabled(False); self.browse.setEnabled(False); self.start.setEnabled(False); self.log.clear()
+        self._download_active=True
         if self.scan_first.isChecked():
             self.status.setText("正在扫描画师主页和封面…"); self.pause.setEnabled(True); self.finish_scan.setEnabled(True)
             self.scan_cache = Path(tempfile.mkdtemp(prefix="pawchive_scan_", dir=str(self.cache_root)))
             self.scanner = ScanWorker(profile, self.scan_cache); self.scanner.progress.connect(self.scan_progress)
-            self.scanner.done.connect(self.scan_done); self.scanner.failed.connect(self.scan_failed); self.scanner.start()
+            self.scanner.done.connect(self.scan_done); self.scanner.failed.connect(self.scan_failed); self._start_thread(self.scanner)
         else:
             self.launch_download(profile, None)
 
@@ -479,6 +588,7 @@ class MainWindow(QMainWindow):
         else: self.status.setText(f"正在读取图集详情… 已完成 {count} 个")
 
     def scan_done(self, posts):
+        if self._closing:return
         self.pause.setEnabled(False); self.resume.setEnabled(False); self.finish_scan.setEnabled(False)
         if not posts: self.scan_failed("没有扫描到完整图集。"); return
         dialog = PostSelectionDialog(posts, self)
@@ -513,45 +623,80 @@ class MainWindow(QMainWindow):
                                      self.by_title.isChecked(), selected,
                                      self.rename.isChecked(), self.start_number.value())
         self.worker.progress.connect(self.download_progress); self.worker.log.connect(self.log.appendPlainText)
-        self.worker.done.connect(self.download_done); self.worker.failed.connect(self.download_failed); self.worker.start()
+        self.worker.done.connect(self.download_done); self.worker.failed.connect(self.download_failed); self._start_thread(self.worker)
 
     def download_progress(self, name, received, total):
         if total: self.progress.setValue(min(100, int(received * 100 / total)))
         self.status.setText(f"正在下载 {name} · {received / 1048576:.1f} / {total / 1048576:.1f} MB" if total else f"正在下载 {name} · {received / 1048576:.1f} MB")
 
     def download_done(self, count):
+        if self._closing:return
+        self._unsaved_stage=self.stage;self._exported_files={}
         self.progress.setValue(100); self.status.setText(f"下载完成 · {count} 个文件，正在保存到手机所选文件夹…")
-        self.exporter = ExportWorker(self.stage, self.destination); self.exporter.progress.connect(self.export_progress)
-        self.exporter.done.connect(self.export_done); self.exporter.failed.connect(self.export_failed); self.exporter.start()
+        self._start_export()
+
+    def _start_export(self):
+        self._download_active=True;self.profile.setEnabled(False);self.browse.setEnabled(False);self.start.setEnabled(False)
+        self.retry_save.setEnabled(False)
+        self.exporter = ExportWorker(self._unsaved_stage, self.destination,self._exported_files); self.exporter.progress.connect(self.export_progress)
+        self.exporter.done.connect(self.export_done); self.exporter.failed.connect(self.export_failed); self._start_thread(self.exporter)
+
+    def retry_export(self):
+        if (self._closing or self._download_active or self._destination_busy or self._folder_dialog is not None or
+                self._unsaved_stage is None or self.destination.isEmpty() or
+                any(thread.isRunning() for thread in self._threads)):return
+        self.stage=self._unsaved_stage;self.status.setText('正在重试保存已下载文件…')
+        self._start_export()
+
+    def _refresh_retry_controls(self):
+        pending=self._unsaved_stage is not None
+        self.retry_save.setVisible(pending)
+        self.retry_save.setEnabled(pending and not self._download_active and not self._destination_busy and
+            self._folder_dialog is None and not self.destination.isEmpty() and
+            not any(thread.isRunning() for thread in self._threads))
 
     def export_progress(self, index, total):
         self.status.setText(f"正在保存到手机：{index}/{total}")
 
     def export_done(self):
-        shutil.rmtree(self.stage, ignore_errors=True)
-        if hasattr(self, "scan_cache"): shutil.rmtree(self.scan_cache, ignore_errors=True)
+        if self._closing:return
+        self._unsaved_stage=None;self.retry_save.hide();self._exported_files={}
+        self._cleanup_download()
         self.status.setText("下载完成，文件已保存到所选文件夹。")
         self.log.appendPlainText("保存完成。可在手机文件管理器中打开所选文件夹。")
-        self.set_idle()
 
     def export_failed(self, message):
+        if self._closing:return
         self.status.setText("保存失败；已下载内容仍保留在应用临时区。")
         self.log.appendPlainText(str(message)); self.set_idle()
 
     def download_failed(self, message):
+        if self._closing:return
         self.log.appendPlainText(str(message)); self.status.setText("下载未完成")
-        shutil.rmtree(self.stage, ignore_errors=True)
-        if hasattr(self, "scan_cache"): shutil.rmtree(self.scan_cache, ignore_errors=True)
-        self.set_idle()
+        self._cleanup_download()
+
+    def _cleanup_download(self):
+        paths=[self.stage]
+        if hasattr(self,'scan_cache'):paths.append(self.scan_cache)
+        cleanup=CleanupWorker(paths);cleanup.done.connect(self.set_idle);self._start_thread(cleanup)
 
     def set_idle(self):
+        if self._closing:return
+        self._download_active=False
         self.profile.setEnabled(True); self.browse.setEnabled(True); self.start.setEnabled(True)
+        if self._unsaved_stage is not None:self.start.setEnabled(False)
+        if self._destination_busy or self._folder_dialog is not None:
+            self.browse.setEnabled(False);self.start.setEnabled(False)
         self.pause.setEnabled(False); self.resume.setEnabled(False); self.finish_scan.setEnabled(False)
+        self._refresh_retry_controls()
 
     def closeEvent(self, event):
-        for thread in (self.scanner, self.worker, self.exporter):
-            if thread and thread.isRunning():
-                thread.requestInterruption(); thread.wait(1500)
+        self._closing=True;self._destination_timeout.stop()
+        running=[thread for thread in self._threads if thread.isRunning()]
+        if running:
+            for thread in running:thread.requestInterruption()
+            self.status.setText('正在等待后台操作安全结束…')
+            self._close_timer.start();event.ignore();return
         super().closeEvent(event)
 
 

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import zipfile
 
-from check_android_package import PackageError, check_apk, check_wheel
+from check_android_package import PackageError, check_apk, check_wheel, manifest_min_sdk
 
 
 def elf(machine=183, elf_class=2):
@@ -35,6 +35,23 @@ def wheel_members(package="PySide6", version="6.12.0", platform="android_aarch64
 def apk_members():
     return {f"lib/arm64-v8a/libQt6{module}_arm64-v8a.so": elf()
             for module in ("Core", "Gui", "Widgets")}
+
+
+def binary_manifest(api=31, *, utf8=True):
+    values=['uses-sdk','minSdkVersion'];payload=bytearray();offsets=[]
+    for value in values:
+        offsets.append(len(payload))
+        if utf8:
+            encoded=value.encode('utf-8');payload.extend(bytes((len(value),len(encoded)))+encoded+b'\0')
+        else:
+            encoded=value.encode('utf-16le');payload.extend(struct.pack('<H',len(value))+encoded+b'\0\0')
+    payload.extend(bytes((-len(payload))%4))
+    pool=struct.pack('<HHI5I',1,28,28+len(values)*4+len(payload),len(values),0,0x100 if utf8 else 0,28+len(values)*4,0)
+    pool+=struct.pack('<2I',*offsets)+payload
+    attr=struct.pack('<3IHBBI',0xffffffff,1,0xffffffff,8,0,0x10,api)
+    element=struct.pack('<HHI2I',0x102,16,36+len(attr),1,0xffffffff)
+    element+=struct.pack('<2I6H',0xffffffff,0,20,20,1,0,0,0)+attr
+    return struct.pack('<HHI',3,8,8+len(pool)+len(element))+pool+element
 
 
 def python_bundle(members=None, prefix=""):
@@ -76,6 +93,22 @@ class AndroidPackageTests(unittest.TestCase):
         self.assertEqual(check_wheel(pyside, "PySide6", "6.12.0"), 3)
         self.assertEqual(check_wheel(shiboken, "shiboken6", "6.12.0"), 2)
         self.assertEqual(check_apk(apk), 3)
+
+    def test_actual_binary_manifest_controls_android_12_installation_gate(self):
+        for utf8 in (True,False):
+            with self.subTest(utf8=utf8):
+                self.assertEqual(manifest_min_sdk(binary_manifest(31,utf8=utf8)),31)
+                members={**apk_members(),'AndroidManifest.xml':binary_manifest(31,utf8=utf8)}
+                self.assertEqual(check_apk(self.archive('android12.apk',members),expected_min_sdk=31),3)
+        members={**apk_members(),'AndroidManifest.xml':binary_manifest(35)}
+        with self.assertRaisesRegex(PackageError,'minSdkVersion 31, got 35'):
+            check_apk(self.archive('too-new.apk',members),expected_min_sdk=31)
+
+    def test_plain_and_truncated_manifests_are_handled_without_sdk_tools(self):
+        xml=b'<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-sdk android:minSdkVersion="31" /></manifest>'
+        self.assertEqual(manifest_min_sdk(xml),31)
+        for payload in (b'',b'not xml',binary_manifest()[:-8],b'<manifest/>'):
+            with self.subTest(payload=payload[:10]),self.assertRaises(PackageError):manifest_min_sdk(payload)
 
     def test_wrong_wheel_version_platform_or_package_is_rejected(self):
         for package, version, platform, expected_error in (

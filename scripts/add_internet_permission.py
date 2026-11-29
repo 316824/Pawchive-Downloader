@@ -1,51 +1,87 @@
+"""Finish the generated mobile build spec without changing Qt's pinned recipes."""
 from pathlib import Path
 import os
 import re
+import configparser
+import shutil
 
-spec = Path("buildozer.spec")
-if not spec.exists():
-    raise SystemExit("buildozer.spec was not generated")
-
-text = spec.read_text(encoding="utf-8")
+MIN_ANDROID_API = 31  # Android 12; keep the Java target SDK independent.
 
 
-def set_app_option(name: str, value: str) -> None:
-    global text
-    pattern = re.compile(rf"(?m)^{re.escape(name)}\s*=.*$")
-    if pattern.search(text):
-        text = pattern.sub(f"{name} = {value}", text, count=1)
-        return
+def configure(text: str, environ=None) -> str:
+    environ = os.environ if environ is None else environ
+    section = re.search(r'(?m)^\[app\][ \t]*$', text)
+    if section is None:
+        raise ValueError('[app] section missing from buildozer.spec')
+    end = re.search(r'(?m)^\[', text[section.end():])
+    stop = section.end()+end.start() if end else len(text)
+    app = text[section.end():stop]
 
-    app_section = re.search(r"(?m)^\[app\]\s*$", text)
-    if not app_section:
-        raise SystemExit("[app] section missing from buildozer.spec")
-    insert_at = app_section.end()
-    text = text[:insert_at] + f"\n{name} = {value}" + text[insert_at:]
+    def get(name, default=''):
+        found = re.search(rf'(?m)^{re.escape(name)}[ \t]*=[ \t]*(.*)$', app)
+        return found.group(1).strip() if found else default
+
+    def set_option(name, value):
+        nonlocal app
+        pattern = re.compile(rf'(?m)^{re.escape(name)}[ \t]*=.*$')
+        line = f'{name} = {value}'
+        app = pattern.sub(lambda _: line, app) if pattern.search(app) else app.rstrip()+'\n'+line+'\n'
+
+    permissions = [item.strip() for item in get('android.permissions').split(',') if item.strip()]
+    if 'INTERNET' not in permissions:permissions.append('INTERNET')
+    set_option('android.permissions', ', '.join(permissions))
+    # p4a derives --minsdk from ndk_api. Change BOTH; android.api is only the
+    # compilation/target SDK and is deliberately retained from Qt's generator.
+    set_option('android.minapi', str(MIN_ANDROID_API))
+    set_option('android.ndk_api', str(MIN_ANDROID_API))
+    set_option('icon.filename', '%(source.dir)s/assets/app_icon.png')
+    set_option('android.release_artifact', 'apk')
+    requirements = [item.strip() for item in get('requirements','python3,shiboken6,PySide6').split(',') if item.strip()]
+    # Qt's directory picker retains READ only; the mobile storage worker uses
+    # ContentResolver through this bridge to persist the granted WRITE access.
+    if 'pyjnius' not in requirements:requirements.append('pyjnius')
+    set_option('requirements', ','.join(requirements))
+    extensions = [item.strip() for item in get('source.include_exts','py,png,jpg,kv,atlas').split(',') if item.strip()]
+    for extension in ('py','java'):
+        if extension not in extensions:extensions.append(extension)
+    set_option('source.include_exts', ','.join(extensions))
+    # Keep mobile sources separate from desktop/test sources and build reports.
+    excludes = [item.strip() for item in get('source.exclude_dirs').split(',') if item.strip()]
+    for directory in ('windows','scripts','docs','tests','android/tests','android/recipes','release','.android-build'):
+        if directory not in excludes:excludes.append(directory)
+    set_option('source.exclude_dirs', ','.join(excludes))
+    run_number = environ.get('GITHUB_RUN_NUMBER')
+    run_attempt = environ.get('GITHUB_RUN_ATTEMPT','1')
+    if run_number:
+        version_code = int(run_number)*100+int(run_attempt)
+        if not 1 <= version_code <= 2_100_000_000:
+            raise ValueError(f'Android versionCode is out of range: {version_code}')
+        set_option('android.numeric_version',str(version_code))
+    return text[:section.end()]+app+text[stop:]
 
 
-match = re.search(r"(?m)^android\.permissions\s*=\s*(.*)$", text)
-if match:
-    existing = [item.strip() for item in match.group(1).split(",") if item.strip()]
-    if "INTERNET" not in existing:
-        existing.append("INTERNET")
-        text = text[:match.start(1)] + ", ".join(existing) + text[match.end(1):]
-else:
-    app_section = re.search(r"(?m)^\[app\]\s*$", text)
-    if not app_section:
-        raise SystemExit("[app] section missing from buildozer.spec")
-    insert_at = app_section.end()
-    text = text[:insert_at] + "\nandroid.permissions = INTERNET" + text[insert_at:]
+def install_mobile_recipes(text,project_dir):
+    """Add the Qt-compatible JNI recipe beside Qt's generated binding recipes."""
+    config=configparser.ConfigParser(interpolation=None);config.read_string(text)
+    project_dir=Path(project_dir).resolve()
+    value=config['app'].get('p4a.local_recipes','').strip()
+    if not value:raise ValueError('Qt did not generate p4a.local_recipes')
+    value=value.replace('%(source.dir)s',str(project_dir))
+    target=(project_dir/value).resolve()
+    if not target.is_relative_to(project_dir):raise ValueError('Generated recipe directory must stay inside the project')
+    source=Path(__file__).resolve().parents[1]/'android/recipes/pyjnius'
+    if not source.is_dir():raise ValueError('Qt-compatible Pyjnius recipe is missing')
+    shutil.copytree(source,target/'pyjnius',dirs_exist_ok=True,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
 
-# Build a directly installable APK and give every workflow attempt a newer
-# Android versionCode so it can update an already-installed release.
-set_app_option("icon.filename", "%(source.dir)s/assets/app_icon.png")
-set_app_option("android.release_artifact", "apk")
-run_number = os.environ.get("GITHUB_RUN_NUMBER")
-run_attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
-if run_number:
-    version_code = int(run_number) * 100 + int(run_attempt)
-    if not 1 <= version_code <= 2_100_000_000:
-        raise SystemExit(f"Android versionCode is out of range: {version_code}")
-    set_app_option("android.numeric_version", str(version_code))
 
-spec.write_text(text, encoding="utf-8")
+def main():
+    spec = Path('buildozer.spec')
+    if not spec.is_file():raise SystemExit('buildozer.spec was not generated')
+    try:
+        text=configure(spec.read_text(encoding='utf-8'))
+        install_mobile_recipes(text,spec.resolve().parent)
+    except (ValueError,TypeError) as error:raise SystemExit(str(error)) from error
+    spec.write_text(text,encoding='utf-8')
+
+
+if __name__ == '__main__':main()

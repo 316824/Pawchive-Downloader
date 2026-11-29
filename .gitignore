@@ -1,5 +1,6 @@
 .buildozer/
 .pyside6_android_deploy/
+.android-build/
 android-wheels/
 bin/
 buildozer.spec

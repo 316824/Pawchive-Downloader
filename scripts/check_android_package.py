@@ -12,6 +12,7 @@ import re
 import struct
 import sys
 import tarfile
+import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -22,6 +23,69 @@ ELF_AARCH64 = 183
 
 class PackageError(ValueError):
     """A supplied archive is not the expected Android package."""
+
+
+def manifest_min_sdk(data: bytes) -> int:
+    """Read uses-sdk from a plain test manifest or Android's binary XML.
+
+    The APK manifest is the actual installation gate. Checking only the input
+    buildozer.spec can miss a packaging tool which silently raises minSdk.
+    """
+    if len(data)>8*1024*1024:raise PackageError('AndroidManifest.xml is too large')
+    if data.lstrip().startswith(b'<'):
+        try:
+            root=ET.fromstring(data)
+            node=root.find('uses-sdk')
+            value=node.get('{http://schemas.android.com/apk/res/android}minSdkVersion') if node is not None else None
+            return int(value)
+        except (ET.ParseError,TypeError,ValueError) as error:
+            raise PackageError('AndroidManifest.xml has no numeric minSdkVersion') from error
+    try:
+        kind,header,total=struct.unpack_from('<HHI',data)
+        if kind!=3 or header<8 or total>len(data):raise ValueError('invalid XML header')
+        strings=[];offset=header
+        while offset<total:
+            kind,size,length=struct.unpack_from('<HHI',data,offset)
+            if size<8 or length<size or offset+length>total:raise ValueError('invalid XML chunk')
+            chunk=data[offset:offset+length]
+            if kind==1:
+                count,_,flags,start,_=struct.unpack_from('<5I',chunk,8)
+                if count>100000 or size+count*4>length:raise ValueError('invalid string pool')
+                def read_length(position,utf8):
+                    first=chunk[position] if utf8 else struct.unpack_from('<H',chunk,position)[0]
+                    position+=1 if utf8 else 2
+                    mask=0x80 if utf8 else 0x8000
+                    if first&mask:
+                        second=chunk[position] if utf8 else struct.unpack_from('<H',chunk,position)[0]
+                        return ((first&~mask)<<(8 if utf8 else 16))|second,position+(1 if utf8 else 2)
+                    return first,position
+                strings=[]
+                for index in range(count):
+                    position=start+struct.unpack_from('<I',chunk,size+index*4)[0]
+                    utf8=bool(flags&0x100)
+                    count_chars,position=read_length(position,utf8)
+                    if utf8:count_chars,position=read_length(position,True)
+                    end=position+count_chars*(1 if utf8 else 2)
+                    if end>length:raise ValueError('invalid string length')
+                    strings.append(chunk[position:end].decode('utf-8' if utf8 else 'utf-16le'))
+            elif kind==0x102:
+                name=struct.unpack_from('<I',chunk,size+4)[0]
+                if strings[name]=='uses-sdk':
+                    start,width,count=struct.unpack_from('<3H',chunk,size+8)
+                    if width<20:raise ValueError('invalid attribute size')
+                    for index in range(count):
+                        attr=size+start+index*width
+                        _,name,raw=struct.unpack_from('<3I',chunk,attr)
+                        if strings[name]!='minSdkVersion':continue
+                        value_type=chunk[attr+15];value=struct.unpack_from('<I',chunk,attr+16)[0]
+                        if value_type in (0x10,0x11):return value
+                        if raw!=0xffffffff:return int(strings[raw])
+                        if value_type==3:return int(strings[value])
+                        raise ValueError('non-numeric minSdkVersion')
+            offset+=length
+    except (ValueError,IndexError,UnicodeError,struct.error) as error:
+        raise PackageError(f'Cannot read APK minSdkVersion: {error}') from error
+    raise PackageError('AndroidManifest.xml has no uses-sdk/minSdkVersion')
 
 
 def _normalise_name(name: str) -> str:
@@ -139,10 +203,14 @@ def check_wheel(path: Path, package: str, version: str) -> int:
         return checked
 
 
-def check_apk(path: Path) -> int:
+def check_apk(path: Path, *, expected_min_sdk: int | None = None) -> int:
     """Validate packaged Qt libraries and every library under the ARM64 ABI."""
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
+        if expected_min_sdk is not None:
+            actual=manifest_min_sdk(archive.read('AndroidManifest.xml'))
+            if actual!=expected_min_sdk:
+                raise PackageError(f'{path.name}: expected minSdkVersion {expected_min_sdk}, got {actual}')
         windows = [name for name in names if name.lower().endswith((".dll", ".pyd"))]
         if windows:
             raise PackageError(f"{path.name}: Windows binary found: {windows[0]}")
@@ -170,6 +238,7 @@ def main(argv=None) -> int:
     parser.add_argument("--shiboken-wheel", type=Path)
     parser.add_argument("--version", default="6.12.0", help="Expected matching Qt for Python version")
     parser.add_argument("--apk", type=Path, action="append", default=[])
+    parser.add_argument('--min-sdk',type=int,help='Require this actual APK minSdkVersion (Android 12: 31)')
     args = parser.parse_args(argv)
     if bool(args.pyside_wheel) != bool(args.shiboken_wheel):
         parser.error("--pyside-wheel and --shiboken-wheel must be supplied together")
@@ -182,7 +251,7 @@ def main(argv=None) -> int:
                 count = check_wheel(path, package, args.version)
                 print(f"OK {path.name}: {package} {args.version}, {ANDROID_PLATFORM}, {count} native modules")
         for path in args.apk:
-            count = check_apk(path)
+            count = check_apk(path,expected_min_sdk=args.min_sdk)
             print(f"OK {path.name}: Qt Core/Gui/Widgets, {count} ARM64 native libraries, no Windows DLLs")
     except (PackageError, OSError, zipfile.BadZipFile, KeyError) as error:
         print(f"Android package check failed: {error}", file=sys.stderr)
