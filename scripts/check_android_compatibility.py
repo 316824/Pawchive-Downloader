@@ -43,6 +43,27 @@ def _read_symbols(readelf,path):
     return dynamic_symbols(process.stdout)
 
 
+def _system_stub_symbols(readelf,path):
+    """Read an ELF stub, or resolve the NDK's known shared-C++ linker alias.
+
+    libc++.so in the API directory is an ld INPUT script, not an Android
+    system library. Its symbols must come from the actual packaged runtime,
+    never from a newer NDK libc++_shared binary outside the API directory.
+    Unknown non-ELF .so files still fail closed.
+    """
+    with path.open('rb') as stream:header=stream.read(4097)
+    if header.startswith(b'\x7fELF'):
+        _,exports=_read_symbols(readelf,path)
+        return exports,None
+    if path.name=='libc++.so' and len(header)<=4096:
+        try:text=header.decode('ascii')
+        except UnicodeError:text=''
+        text=re.sub(r'/\*.*?\*/','',text,flags=re.S)
+        if re.fullmatch(r'\s*INPUT\s*\(\s*-lc\+\+_shared\s*\)\s*;?\s*',text):
+            return set(),'libc++_shared.so'
+    raise PackageError(f'{path.name}: unrecognized non-ELF Android API system stub')
+
+
 def _apk_native_files(apk,temporary):
     """Yield only generated temporary paths; never extract untrusted member names."""
     index=0
@@ -76,16 +97,24 @@ def check_native_api(apk: Path,ndk: Path,api=31):
     readelf=candidates[0]
     sysroot=readelf.parent.parent/'sysroot/usr/lib/aarch64-linux-android'/str(api)
     if not sysroot.is_dir():raise PackageError(f'Android NDK has no API {api} system stubs')
-    system_exports=set();stub_count=0
+    system_exports=set();stub_count=0;linker_scripts={}
     for path in sorted(sysroot.glob('*.so')):
-        _,exports=_read_symbols(readelf,path)
+        exports,runtime=_system_stub_symbols(readelf,path)
+        if runtime is not None:
+            linker_scripts[path.name]=runtime
+            continue
         system_exports.update(exports);stub_count+=1
     if not stub_count or not system_exports:raise PackageError('No API-specific system exports were read')
-    libraries=[];packaged_exports=set()
+    libraries=[];packaged_exports=set();packaged_names=set()
     with tempfile.TemporaryDirectory(prefix='pawchive_android_api_check_') as folder:
         for name,path in _apk_native_files(apk,Path(folder)):
             imports,exports=_read_symbols(readelf,path)
             libraries.append((name,imports));packaged_exports.update(exports)
+            if name.startswith(f'lib/{ANDROID_ABI}/') and '!' not in name:
+                packaged_names.add(Path(name).name)
+    missing_runtimes=set(linker_scripts.values())-packaged_names
+    if missing_runtimes:
+        raise PackageError('NDK shared-C++ linker script requires packaged runtime: '+', '.join(sorted(missing_runtimes)))
     available=system_exports|packaged_exports
     missing={name:sorted(symbol for symbol in imports if symbol not in available)
              for name,imports in libraries}
@@ -96,6 +125,7 @@ def check_native_api(apk: Path,ndk: Path,api=31):
         raise PackageError(f'Native imports unavailable on Android API {api}: '+details)
     return dict(min_sdk=api,architecture=ANDROID_ABI,native_libraries=len(libraries),
                 system_stub_libraries=stub_count,unresolved_required_symbols=0,
+                ndk_shared_runtime_aliases=linker_scripts,
                 device_launch_tested=False)
 
 
