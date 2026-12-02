@@ -113,6 +113,9 @@ jobs:
       - name: Add internet permission
         run: python scripts/add_internet_permission.py
 
+      - name: Configure final Qt activity-result forwarding hook
+        run: python scripts/patch_android_qt_bootstrap.py --configure-spec buildozer.spec
+
       - name: Restore release signing key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -148,6 +151,8 @@ jobs:
             }
             "$APKSIGNER" verify --verbose "$apk"
             python scripts/check_android_package.py --apk "$apk" --min-sdk 31
+            python scripts/check_android_qt_callbacks.py --apk "$apk" \
+              --output android-release/qt-callback-check.json
             python scripts/check_android_compatibility.py --apk "$apk" --ndk "$NDK_PATH" --api 31 \
               --output android-release/native-api-31-check.json
           done

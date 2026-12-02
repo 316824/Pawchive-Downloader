@@ -1,6 +1,9 @@
 """Mobile Pawchive downloader entry point (PySide6 / Android)."""
 from __future__ import annotations
 
+if __name__ == "__main__":
+    print("Pawchive startup: python-entry", flush=True)
+
 import html
 import os
 import random
@@ -23,6 +26,9 @@ from PySide6.QtWidgets import (
     QSpinBox, QVBoxLayout, QWidget,
 )
 from mobile_storage import validate_destination, export_files, error_text, release_thread_jni, WRITE_DENIED
+
+if __name__ == "__main__":
+    print("Pawchive startup: qt-imported", flush=True)
 
 BASE_URL = "https://pawchive.pw"
 USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128 Mobile Safari/537.36"
@@ -701,7 +707,10 @@ class MainWindow(QMainWindow):
 
 
 if __name__ == "__main__":
+    print("Pawchive startup: creating-application", flush=True)
     app = QApplication([])
     app.setApplicationName("PawchiveDownloader")
+    print("Pawchive startup: creating-window", flush=True)
     window = MainWindow(); window.show()
+    QTimer.singleShot(0, lambda: print("Pawchive startup: event-loop-ready", flush=True))
     app.exec()
