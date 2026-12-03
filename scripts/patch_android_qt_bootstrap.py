@@ -1,16 +1,27 @@
-"""Forward p4a's Qt activity results before its optional legacy listeners.
+"""Repair the final p4a Qt bootstrap before Gradle compiles/packages it.
 
 p4a 58d21141's Qt PythonActivity overrides onActivityResult without invoking
 QtActivity.onActivityResult. With no Kivy listeners the callback returns early,
 so Qt's native folder picker never receives its result or closes its modality.
+Release Android packages only extract lib*.so from their native ABI directory.
+p4a's Qt template also preloads QtCore.abi3.so (without that prefix), so preserve
+the preload order while giving these native copies installable names. Python's
+original module filenames in libpybundle.so are deliberately left untouched.
+
 Patch the final distribution immediately before Gradle compiles Java sources.
 """
 from pathlib import Path
 import argparse
 import configparser
+import os
 import re
+import tempfile
+import xml.etree.ElementTree as ET
 
 JAVA_RELATIVE=Path('src/main/java/org/kivy/android/PythonActivity.java')
+LIBS_RELATIVE=Path('src/main/res/values/libs.xml')
+ABI='arm64-v8a'
+BINDING_NAMES=('QtCore.abi3.so','QtGui.abi3.so','QtWidgets.abi3.so')
 SIGNATURE=re.compile(r'protected\s+void\s+onActivityResult\s*\(\s*int\s+requestCode\s*,\s*int\s+resultCode\s*,\s*Intent\s+intent\s*\)\s*\{')
 SUPER='super.onActivityResult(requestCode, resultCode, intent);'
 MARKER='// Pawchive: Qt owns the native directory picker result, even without legacy listeners.'
@@ -65,14 +76,115 @@ def patch_java(source):
     return source[:match.end()]+addition+source[match.end():],True
 
 
+def _distribution_file(root,relative):
+    """Reject missing files and symlinked parents before planning any writes."""
+    path=root/relative
+    if (not path.is_file() or path.is_symlink() or path.resolve()!=path
+            or not path.resolve().is_relative_to(root)):
+        raise ValueError('Final Qt distribution file is missing or outside its distribution: '+str(relative))
+    return path
+
+
+def _binding_plan(root,xml):
+    """Validate exact preloads and files; return moves and an updated XML image."""
+    if len(xml)>1024*1024 or b'<!DOCTYPE' in xml.upper() or b'<!ENTITY' in xml.upper():
+        raise ValueError('Unexpected Qt native-library resource document')
+    try:
+        resources=ET.fromstring(xml,parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+    except ET.ParseError as error:
+        raise ValueError('Malformed Qt native-library resources') from error
+    arrays=resources.findall("array[@name='load_local_libs']")
+    if resources.tag!='resources' or len(arrays)!=1:
+        raise ValueError('Expected exactly one Qt load_local_libs resource array')
+    references={name:[] for name in BINDING_NAMES}
+    changed=False
+    for item in arrays[0]:
+        if item.tag is ET.Comment:continue
+        text=(item.text or '').strip()
+        if item.tag!='item' or ';' not in text:
+            raise ValueError('Unexpected Qt load_local_libs item')
+        abi,names=text.split(';',1)
+        if abi!=ABI or not names:
+            raise ValueError('Expected the pinned ARM64 Qt library resource layout')
+        tokens=names.split(':');updated=[]
+        for token in tokens:
+            original=token[3:] if token.startswith('lib') else token
+            if original in references:
+                references[original].append(token)
+                updated.append('lib'+original)
+                changed=changed or token!=updated[-1]
+            elif token.endswith('.so') and not token.startswith('lib'):
+                raise ValueError('Unexpected non-installable Qt native preload: '+token)
+            else:
+                updated.append(token)
+        if updated!=tokens:item.text=abi+';'+':'.join(updated)
+    moves=[]
+    for name,tokens in references.items():
+        if len(tokens)!=1:
+            raise ValueError('Expected exactly one Qt native binding preload: '+name)
+        old=root/'libs'/ABI/name;new=root/'libs'/ABI/('lib'+name)
+        if old.exists() and new.exists():
+            raise ValueError('Qt binding alias collides with an existing native file: '+name)
+        current=_distribution_file(root,Path('libs')/ABI/tokens[0])
+        with current.open('rb') as source:
+            if source.read(4)!=b'\x7fELF':
+                raise ValueError('Qt native binding is not an ELF library: '+name)
+        if tokens[0]==name:
+            if new.exists() or new.is_symlink() or new.parent.resolve()!=new.parent:
+                raise ValueError('Unsafe or conflicting Qt binding alias: '+str(new))
+            moves.append((old,new))
+        elif old.exists() or old.is_symlink():
+            raise ValueError('Unexpected duplicate Qt native binding: '+name)
+    updated=ET.tostring(resources,encoding='utf-8',xml_declaration=True)+b'\n' if changed else xml
+    return moves,updated
+
+
+def _stage_bytes(path,data):
+    descriptor,name=tempfile.mkstemp(prefix='.pawchive-qt-',suffix='.tmp',dir=path.parent)
+    stage=Path(name)
+    try:
+        with os.fdopen(descriptor,'wb') as stream:stream.write(data)
+        stage.chmod(path.stat().st_mode)
+    except BaseException:
+        stage.unlink(missing_ok=True)
+        raise
+    return stage
+
+
+def _commit_patch(moves,writes):
+    """Stage all text before moving libraries; roll back an interrupted commit."""
+    stages=[];moved=[];written=[]
+    try:
+        for path,before,after in writes:
+            stages.append((path,_stage_bytes(path,after),before))
+        for old,new in moves:
+            old.replace(new);moved.append((old,new))
+        for path,stage,before in stages:
+            stage.replace(path);written.append((path,before))
+    except BaseException:
+        for path,before in reversed(written):
+            restore=_stage_bytes(path,before)
+            try:restore.replace(path)
+            finally:restore.unlink(missing_ok=True)
+        for old,new in reversed(moved):new.replace(old)
+        raise
+    finally:
+        for _,stage,_ in stages:stage.unlink(missing_ok=True)
+
+
 def patch_distribution(dist_dir):
-    root=Path(dist_dir).resolve();path=root/JAVA_RELATIVE
-    if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root):
-        raise ValueError('Final Qt distribution Java activity is missing or outside its distribution')
-    source=path.read_text(encoding='utf-8')
-    updated,changed=patch_java(source)
-    if changed:path.write_text(updated,encoding='utf-8')
-    return changed
+    given=Path(dist_dir)
+    if given.is_symlink():raise ValueError('Final Qt distribution must not be a symlink')
+    root=given.resolve()
+    java=_distribution_file(root,JAVA_RELATIVE);xml_path=_distribution_file(root,LIBS_RELATIVE)
+    java_bytes=java.read_bytes();source=java_bytes.decode('utf-8')
+    updated,java_changed=patch_java(source)
+    xml=xml_path.read_bytes();moves,updated_xml=_binding_plan(root,xml)
+    writes=[]
+    if java_changed:writes.append((java,java_bytes,updated.encode('utf-8')))
+    if updated_xml!=xml:writes.append((xml_path,xml,updated_xml))
+    _commit_patch(moves,writes)
+    return bool(moves or writes)
 
 
 def before_apk_assemble(toolchain):
@@ -84,7 +196,7 @@ def before_apk_assemble(toolchain):
     distribution=getattr(getattr(toolchain,'_dist',None),'dist_dir',None)
     if not distribution:raise ValueError('p4a did not supply its final Qt distribution')
     changed=patch_distribution(distribution)
-    print('Pawchive Qt activity-result forwarding: '+('patched final Java source' if changed else 'already verified'))
+    print('Pawchive Qt bootstrap: '+('patched result forwarding and native binding names' if changed else 'already verified'))
 
 
 def configure_spec(path):

@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
 import zipfile
 
 import patch_android_qt_bootstrap as patcher
@@ -38,6 +40,38 @@ public class PythonActivity extends QtActivity {
     }
 }
 '''
+
+LIBRARIES='''<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Keep the native Qt preloads in their existing order. -->
+    <array name="qt_libs"><item>arm64-v8a;c++_shared</item><item>arm64-v8a;Qt6Core_arm64-v8a</item></array>
+    <array name="load_local_libs">
+        <item>arm64-v8a;libplugins_platforms_qtforandroid_arm64-v8a.so</item>
+        <item>arm64-v8a;libshiboken6.abi3.so</item>
+        <item>arm64-v8a;libpyside6.abi3.so</item>
+        <item>arm64-v8a;QtCore.abi3.so</item>
+        <item>arm64-v8a;QtGui.abi3.so</item>
+        <item>arm64-v8a;QtWidgets.abi3.so</item>
+    </array>
+    <array name="bundled_libs" />
+    <string name="bundle_local_qt_libs">1</string>
+    <string name="use_local_qt_libs">1</string>
+</resources>
+'''
+
+
+def distribution(root):
+    java=root/patcher.JAVA_RELATIVE;java.parent.mkdir(parents=True);java.write_text(SOURCE,encoding='utf-8')
+    xml=root/patcher.LIBS_RELATIVE;xml.parent.mkdir(parents=True);xml.write_text(LIBRARIES,encoding='utf-8')
+    native=root/'libs'/patcher.ABI;native.mkdir(parents=True)
+    for index,name in enumerate(patcher.BINDING_NAMES):
+        (native/name).write_bytes(b'\x7fELF'+bytes([index])*60)
+    (native/'libpybundle.so').write_bytes(b'Python archive with unchanged PySide6 module names')
+    return java,xml,native
+
+
+def snapshot(root):
+    return {str(path.relative_to(root)):path.read_bytes() for path in root.rglob('*') if path.is_file()}
 
 
 def uleb(value):
@@ -97,7 +131,7 @@ class QtActivityPatchTests(unittest.TestCase):
 
     def test_final_distribution_hook_targets_only_qt_and_requires_the_final_java_file(self):
         with tempfile.TemporaryDirectory(prefix='pawchive_qt_hook_') as folder:
-            root=Path(folder);java=root/patcher.JAVA_RELATIVE;java.parent.mkdir(parents=True);java.write_text(SOURCE,encoding='utf-8')
+            root=Path(folder);java,_,_=distribution(root)
             toolchain=SimpleNamespace(ctx=SimpleNamespace(bootstrap=SimpleNamespace(name='sdl2')),
                                       _dist=SimpleNamespace(dist_dir=str(root)))
             with self.assertRaisesRegex(ValueError,'requires the Qt bootstrap'):patcher.before_apk_assemble(toolchain)
@@ -153,6 +187,98 @@ public class Harness {
             subprocess.run(compile_args,check=True,capture_output=True,timeout=30)
             result=subprocess.run([shutil.which('java'),'-cp',str(root/'classes'),'Harness'],capture_output=True,timeout=20)
             self.assertEqual(result.returncode,0,result.stderr.decode('utf-8','replace'))
+
+
+class QtNativeBindingPatchTests(unittest.TestCase):
+    def test_native_aliases_remain_extractable_preserve_preload_order_and_leave_bundle_untouched(self):
+        with tempfile.TemporaryDirectory(prefix='pawchive_qt_native_') as folder:
+            root=Path(folder);java,xml,native=distribution(root)
+            before=snapshot(root)
+            expected=ET.fromstring(LIBRARIES)
+            for item in expected.find("array[@name='load_local_libs']"):
+                abi,name=item.text.split(';')
+                if name in patcher.BINDING_NAMES:item.text=abi+';lib'+name
+            self.assertTrue(patcher.patch_distribution(root))
+            actual=ET.fromstring(xml.read_bytes())
+            self.assertEqual(ET.tostring(actual),ET.tostring(expected))
+            for name in patcher.BINDING_NAMES:
+                self.assertFalse((native/name).exists())
+                self.assertEqual((native/('lib'+name)).read_bytes(),before[str((native/name).relative_to(root))])
+            self.assertEqual((native/'libpybundle.so').read_bytes(),before[str((native/'libpybundle.so').relative_to(root))])
+            self.assertIn(patcher.SUPER,java.read_text(encoding='utf-8'))
+            once=snapshot(root)
+            self.assertFalse(patcher.patch_distribution(root))
+            self.assertEqual(snapshot(root),once)
+
+    def test_missing_last_binding_is_rejected_before_any_java_or_library_change(self):
+        with tempfile.TemporaryDirectory(prefix='pawchive_qt_native_missing_') as folder:
+            root=Path(folder);_,_,native=distribution(root)
+            (native/'QtWidgets.abi3.so').unlink();before=snapshot(root)
+            with self.assertRaisesRegex(ValueError,'missing'):patcher.patch_distribution(root)
+            self.assertEqual(snapshot(root),before)
+
+    def test_conflicting_alias_is_rejected_even_when_it_has_the_same_bytes(self):
+        with tempfile.TemporaryDirectory(prefix='pawchive_qt_native_collision_') as folder:
+            root=Path(folder);_,_,native=distribution(root)
+            shutil.copyfile(native/'QtGui.abi3.so',native/'libQtGui.abi3.so');before=snapshot(root)
+            with self.assertRaisesRegex(ValueError,'collides'):patcher.patch_distribution(root)
+            self.assertEqual(snapshot(root),before)
+
+    def test_unknown_resource_layouts_fail_closed_without_partial_patching(self):
+        examples=(LIBRARIES.replace('load_local_libs','unknown_libs'),
+            LIBRARIES.replace('<array name="bundled_libs" />','<array name="load_local_libs" />'),
+            LIBRARIES.replace('<item>arm64-v8a;QtGui.abi3.so</item>',''),
+            LIBRARIES.replace('QtGui.abi3.so','QtCore.abi3.so'),
+            LIBRARIES.replace('QtGui.abi3.so','QtNetwork.abi3.so'),
+            LIBRARIES.replace('arm64-v8a;QtGui.abi3.so','armeabi-v7a;QtGui.abi3.so'),
+            LIBRARIES.replace('<item>arm64-v8a;QtGui.abi3.so</item>','<item />'),
+            LIBRARIES.replace('<resources>','<!DOCTYPE resources><resources>'),
+            LIBRARIES.replace('</resources>',''))
+        for text in examples:
+            with self.subTest(text=text[:100]),tempfile.TemporaryDirectory(prefix='pawchive_qt_native_layout_') as folder:
+                root=Path(folder);_,xml,_=distribution(root);xml.write_text(text,encoding='utf-8');before=snapshot(root)
+                with self.assertRaises(ValueError):patcher.patch_distribution(root)
+                self.assertEqual(snapshot(root),before)
+
+    def test_non_elf_input_is_rejected_before_any_change(self):
+        with tempfile.TemporaryDirectory(prefix='pawchive_qt_native_elf_') as folder:
+            root=Path(folder);_,_,native=distribution(root)
+            (native/'QtWidgets.abi3.so').write_bytes(b'wrong wheel input');before=snapshot(root)
+            with self.assertRaisesRegex(ValueError,'ELF'):patcher.patch_distribution(root)
+            self.assertEqual(snapshot(root),before)
+
+    def test_commit_io_error_restores_java_xml_and_all_original_filenames(self):
+        with tempfile.TemporaryDirectory(prefix='pawchive_qt_native_rollback_') as folder:
+            root=Path(folder);_,xml,_=distribution(root);before=snapshot(root)
+            original=Path.replace;failed=[]
+            def replace(source,target):
+                if target==xml and not failed:
+                    failed.append(True);raise OSError('simulated resource commit failure')
+                return original(source,target)
+            with patch.object(Path,'replace',replace):
+                with self.assertRaisesRegex(OSError,'simulated'):patcher.patch_distribution(root)
+            self.assertEqual(snapshot(root),before)
+
+    def test_colon_group_keeps_relative_order_and_transforms_each_exact_module(self):
+        with tempfile.TemporaryDirectory(prefix='pawchive_qt_native_group_') as folder:
+            root=Path(folder);_,xml,_=distribution(root)
+            text=LIBRARIES.replace('<item>arm64-v8a;QtCore.abi3.so</item>\n        <item>arm64-v8a;QtGui.abi3.so</item>',
+                '<item>arm64-v8a;QtCore.abi3.so:QtGui.abi3.so</item>')
+            xml.write_text(text,encoding='utf-8')
+            patcher.patch_distribution(root)
+            items=[item.text for item in ET.fromstring(xml.read_bytes()).find("array[@name='load_local_libs']")]
+            self.assertIn('arm64-v8a;libQtCore.abi3.so:libQtGui.abi3.so',items)
+
+    def test_symlinked_native_directory_outside_distribution_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix='pawchive_qt_native_symlink_') as folder:
+            top=Path(folder);root=top/'dist';root.mkdir();_,_,native=distribution(root)
+            external=top/'outside';native.rename(external)
+            try:native.symlink_to(external,target_is_directory=True)
+            except OSError as error:self.skipTest('Symlink creation unavailable: '+str(error))
+            before=(root/patcher.JAVA_RELATIVE).read_bytes();outside=snapshot(external)
+            with self.assertRaisesRegex(ValueError,'outside'):patcher.patch_distribution(root)
+            self.assertEqual((root/patcher.JAVA_RELATIVE).read_bytes(),before)
+            self.assertEqual(snapshot(external),outside)
 
 
 class CompiledDexCallbackTests(unittest.TestCase):
