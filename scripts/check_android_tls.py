@@ -13,6 +13,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import ssl
+import struct
 import tarfile
 import zipfile
 
@@ -25,6 +26,10 @@ MAX_SOURCE_BYTES = 2 * 1024 * 1024
 CERTIFI_MEMBERS = ('site-packages/certifi/__init__.py',
                    'site-packages/certifi/core.py',
                    'site-packages/certifi/cacert.pem')
+# The pinned p4a distribution embeds CPython 3.14. The Linux CI host runs
+# Python 3.12, so host importlib.util.MAGIC_NUMBER is not a valid comparison.
+CPYTHON_314_MAGIC = b'\x2b\x0e\x0d\x0a'
+CERTIFI_BYTECODE = tuple(name+'c' for name in CERTIFI_MEMBERS[:2])
 
 
 class TlsCheckError(ValueError):
@@ -93,6 +98,31 @@ def _source_tree(data, filename):
         raise TlsCheckError(filename+': invalid Python source') from error
 
 
+def _check_bytecode(data, filename):
+    """Check the target pyc's envelope without unmarshalling or executing it.
+
+    p4a compiles third-party packages into legacy, sourceless .pyc files. A
+    structural check is sufficient here: the compiler and runtime tests check
+    module behavior; this guard establishes the expected importable packaging
+    form without loading untrusted APK code into the checker process.
+    """
+    if len(data) < 48 or data[:4] != CPYTHON_314_MAGIC:
+        raise TlsCheckError(filename+': missing or incompatible CPython 3.14 bytecode header')
+    flags = struct.unpack_from('<I', data, 4)[0]
+    if flags not in (0, 1, 3):
+        raise TlsCheckError(filename+': invalid PEP 552 bytecode flags')
+    # A marshalled 3.14 code record starts with its code tag, five integer
+    # fields, then its bytecode bytes. Inspect only these bounded fields; never
+    # use marshal.loads, import the module, or execute its code object.
+    if data[16] & 0x7f != ord('c'):
+        raise TlsCheckError(filename+': bytecode does not contain a code record')
+    if any(value < 0 for value in struct.unpack_from('<5i', data, 17)):
+        raise TlsCheckError(filename+': invalid code-record counts')
+    size = struct.unpack_from('<i', data, 38)[0]
+    if data[37] & 0x7f != ord('s') or size < 0 or size % 2 or 42+size > len(data)-3:
+        raise TlsCheckError(filename+': invalid or truncated bytecode data')
+
+
 def _main_uses_wrapper(data):
     tree = _source_tree(data, 'main.py')
     imports = []
@@ -137,19 +167,31 @@ def inspect_apk(path, abi='arm64-v8a'):
                 raise TlsCheckError('APK is missing the Python resource bundle')
             if 'assets/private.tar' not in members:
                 raise TlsCheckError('APK is missing the application resource archive')
-            bundled = _read_tar(archive, bundle_member, set(CERTIFI_MEMBERS), abi=abi,
+            bundled = _read_tar(archive, bundle_member, set(CERTIFI_MEMBERS+CERTIFI_BYTECODE), abi=abi,
                                 limit=MAX_BUNDLE_BYTES, bundle=True)
             private = _read_tar(archive, 'assets/private.tar', {'main.py', 'mobile_https.py'},
                                 abi=abi, limit=MAX_PRIVATE_BYTES)
-        report['certifi_modules'] = {name: bool(bundled.get(name)) for name in CERTIFI_MEMBERS}
-        for name in CERTIFI_MEMBERS:
-            if not bundled.get(name):
-                errors.append(dict(code='missing_certifi_resource', member=name,
-                                   message='Required certifi resource is missing or empty'))
+        report['certifi_modules'] = {}
+        report['certifi_module_files'] = {}
         for name in CERTIFI_MEMBERS[:2]:
-            if bundled.get(name):
-                _source_tree(bundled[name], name)
+            # Both ordinary .py and p4a's sourceless .pyc are valid package
+            # forms. If supplied, each nonempty form is checked separately.
+            choices = [variant for variant in (name, name+'c') if bundled.get(variant)]
+            report['certifi_modules'][name] = bool(choices)
+            report['certifi_module_files'][name] = choices
+            if not choices:
+                errors.append(dict(code='missing_certifi_resource', member=name,
+                                   message='Required certifi module source or bytecode is missing or empty'))
+            for variant in choices:
+                if variant.endswith('.pyc'):
+                    _check_bytecode(bundled[variant], variant)
+                else:
+                    _source_tree(bundled[variant], variant)
         ca = bundled.get(CERTIFI_MEMBERS[2])
+        report['certifi_modules'][CERTIFI_MEMBERS[2]] = bool(ca)
+        if not ca:
+            errors.append(dict(code='missing_certifi_resource', member=CERTIFI_MEMBERS[2],
+                               message='Required certifi CA bundle is missing or empty'))
         if ca:
             try:
                 pem = ca.decode('ascii')

@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import ssl
+import struct
 import tarfile
 import tempfile
 import unittest
@@ -35,6 +36,13 @@ PRIVATE = {
     'main.py': b'from mobile_https import urlopen\n',
     'mobile_https.py': b'import ssl\ndef urlopen(request, **kwargs): pass\n',
 }
+# Emitted by the project's target CPython 3.14 compiler for a harmless module.
+# This is data only; guard/tests never unmarshal or execute APK bytecode.
+PYC = bytes.fromhex(
+    '2b0e0d0a000000000000000005000000630000000000000000000000000100000000000000'
+    'f30600000080005200230029014ea9007201000000f300000000da0f636572746966692f636f'
+    '72652e7079da083c6d6f64756c653e7204000000010000007308000000f003010101d90004'
+    '7202000000')
 
 
 def tar_bytes(entries, *, gzip=False):
@@ -102,6 +110,52 @@ class AndroidTlsTests(unittest.TestCase):
             for compressed in (False, True):
                 with self.subTest(prefix=prefix, compressed=compressed):
                     self.assertTrue(check.inspect_apk(self.package(prefix=prefix, gzip=compressed))['ok'])
+
+    def test_p4a_sourceless_bytecode_modules_are_accepted_on_other_host_versions(self):
+        certifi = {name+'c': PYC for name in check.CERTIFI_MEMBERS[:2]}
+        certifi['site-packages/certifi/cacert.pem'] = CA
+        report = check.inspect_apk(self.package(certifi=certifi))
+        self.assertTrue(report['ok'], report)
+        self.assertEqual(report['certifi_module_files']['site-packages/certifi/core.py'],
+                         ['site-packages/certifi/core.pyc'])
+        self.assertEqual(check.CPYTHON_314_MAGIC, bytes.fromhex('2b0e0d0a'))
+
+    def test_valid_bytecode_header_modes_and_source_coexistence_are_supported(self):
+        for flags in (0, 1, 3):
+            bytecode = bytearray(PYC)
+            struct.pack_into('<I', bytecode, 4, flags)
+            certifi = {**CERTIFI, 'site-packages/certifi/core.pyc': bytes(bytecode)}
+            with self.subTest(flags=flags):
+                self.assertTrue(check.inspect_apk(self.package(certifi=certifi))['ok'])
+
+    def test_empty_and_missing_bytecode_never_replace_a_required_module(self):
+        certifi = {'site-packages/certifi/__init__.pyc': PYC,
+                   'site-packages/certifi/cacert.pem': CA}
+        self.assertFalse(check.inspect_apk(self.package(certifi=certifi))['ok'])
+        certifi['site-packages/certifi/core.pyc'] = b''
+        self.assertFalse(check.inspect_apk(self.package(certifi=certifi))['ok'])
+
+    def test_invalid_bytecode_header_code_tag_and_lengths_fail_closed(self):
+        invalid = [PYC[:16], b'bad!'+PYC[4:], PYC[:16]+b'x'*50]
+        for position, format, value in ((4, '<I', 2), (4, '<I', 4), (4, '<I', 0xffffffff),
+                                        (16, '<B', ord('N')), (17, '<i', -1),
+                                        (37, '<B', ord('N')), (38, '<i', -1),
+                                        (38, '<i', 5), (38, '<i', len(PYC))):
+            changed = bytearray(PYC)
+            struct.pack_into(format, changed, position, value)
+            invalid.append(bytes(changed))
+        for bytecode in invalid:
+            certifi = {'site-packages/certifi/__init__.pyc': PYC,
+                       'site-packages/certifi/core.pyc': bytecode,
+                       'site-packages/certifi/cacert.pem': CA}
+            with self.subTest(bytecode=bytecode[:42]), self.assertRaises(check.TlsCheckError):
+                check.inspect_apk(self.package(certifi=certifi))
+
+    def test_bytecode_cannot_replace_the_actual_ca_pem(self):
+        certifi = {name+'c': PYC for name in check.CERTIFI_MEMBERS}
+        report = check.inspect_apk(self.package(certifi=certifi))
+        self.assertFalse(report['ok'])
+        self.assertFalse(report['certifi_modules']['site-packages/certifi/cacert.pem'])
 
     def test_missing_or_empty_each_certifi_resource_fails(self):
         for name in CERTIFI:
