@@ -38,7 +38,7 @@ log_level = 2
         self.assertIn('INTERNET',app['android.permissions'])
         self.assertIn('ACCESS_NETWORK_STATE',app['android.permissions'])
         self.assertIn('py',app['source.include_exts'].split(','))
-        self.assertEqual(app['requirements'],'python3,shiboken6,PySide6,pyjnius')
+        self.assertEqual(app['requirements'],'python3,shiboken6,PySide6,pyjnius,certifi==2026.11.20')
         self.assertIn('windows',app['source.exclude_dirs'].split(','))
         self.assertEqual(app['android.add_jars'],'/qt/jar/Qt6AndroidBindings.jar')
         self.assertEqual(self.parse(text)['buildozer']['log_level'],'2')

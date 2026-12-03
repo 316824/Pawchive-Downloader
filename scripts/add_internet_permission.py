@@ -6,6 +6,7 @@ import configparser
 import shutil
 
 MIN_ANDROID_API = 31  # Android 12; keep the Java target SDK independent.
+CERTIFI_REQUIREMENT = 'certifi==2026.11.20'
 
 
 def configure(text: str, environ=None) -> str:
@@ -40,6 +41,10 @@ def configure(text: str, environ=None) -> str:
     # Qt's directory picker retains READ only; the mobile storage worker uses
     # ContentResolver through this bridge to persist the granted WRITE access.
     if 'pyjnius' not in requirements:requirements.append('pyjnius')
+    # Android's packaged OpenSSL has no portable system CA path. Keep an
+    # explicit, reproducible Mozilla root bundle inside the Python payload.
+    requirements=[value for value in requirements if not re.fullmatch(r'certifi(?:[<>=!~].*)?',value,re.I)]
+    requirements.append(CERTIFI_REQUIREMENT)
     set_option('requirements', ','.join(requirements))
     extensions = [item.strip() for item in get('source.include_exts','py,png,jpg,kv,atlas').split(',') if item.strip()]
     for extension in ('py','java'):

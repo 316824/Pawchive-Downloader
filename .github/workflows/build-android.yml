@@ -67,6 +67,13 @@ jobs:
           ANDROID_REQUIREMENTS="$(python -c 'import pathlib, PySide6; print(pathlib.Path(PySide6.__file__).parent / "scripts" / "requirements-android.txt")')"
           python -m pip install -r "$ANDROID_REQUIREMENTS"
 
+      - name: Check mobile runtime and verified HTTPS tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pip install certifi==2026.11.20 cryptography
+          python -m unittest discover -s tests -v
+
       - name: Download Android SDK and NDK
         run: |
           PYSIDE_SETUP="$RUNNER_TEMP/pyside-setup"
@@ -155,6 +162,8 @@ jobs:
               --output android-release/qt-callback-check.json
             python scripts/check_android_qt_libraries.py --apk "$apk" \
               --output android-release/qt-native-library-check.json
+            python scripts/check_android_tls.py --apk "$apk" \
+              --output android-release/tls-bundle-check.json
             python scripts/check_android_compatibility.py --apk "$apk" --ndk "$NDK_PATH" --api 31 \
               --output android-release/native-api-31-check.json
           done
