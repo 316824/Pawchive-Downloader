@@ -95,15 +95,21 @@ class StorageTests(unittest.TestCase):
         source=self.root/'stage';source.mkdir()
         (source/'1.png').write_bytes(b'first immutable image')
         (source/'2.png').write_bytes(b'second immutable image')
-        completed={};original=storage.QFile.copy
+        completed={};original=storage.QFile.copy;attempts=[]
         def interrupted(src,target):
-            return False if Path(src).name=='2.png' else original(src,target)
+            # Filesystem traversal order differs between Windows and Linux.
+            # Inject failure after one real successful export in either order.
+            attempts.append(Path(src).name)
+            return False if len(attempts)==2 else original(src,target)
         with patch.object(storage.QFile,'copy',side_effect=interrupted):
             with self.assertRaises(storage.DirectoryWriteError):
                 storage.export_files(source,self.url,completed=completed)
-        self.assertEqual(set(path.name for path in self.destination.iterdir()),{'1.png'})
+        self.assertEqual(len(attempts),2)
+        self.assertEqual(set(path.name for path in self.destination.iterdir()),{attempts[0]})
         self.assertEqual(len(completed),1)
-        storage.export_files(source,self.url,completed=completed)
+        with patch.object(storage.QFile,'copy',wraps=original) as retry:
+            storage.export_files(source,self.url,completed=completed)
+        self.assertEqual([Path(call.args[0]).name for call in retry.call_args_list],[attempts[1]])
         self.assertEqual(set(path.name for path in self.destination.iterdir()),{'1.png','2.png'})
         self.assertEqual((self.destination/'1.png').read_bytes(),(source/'1.png').read_bytes())
         self.assertEqual((self.destination/'2.png').read_bytes(),(source/'2.png').read_bytes())
