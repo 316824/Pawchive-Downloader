@@ -16,6 +16,8 @@ on:
     paths:
       - "main.py"
       - "mobile_storage.py"
+      - "mobile_https.py"
+      - "tests/**"
       - "android/**"
       - ".github/workflows/build-android.yml"
       - "scripts/**"
