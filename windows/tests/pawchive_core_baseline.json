@@ -1,0 +1,34 @@
+{
+  "reference": "cda08d298872672f6c1984bbbff53388f4896c69",
+  "files": {
+    "download_scheduler.py": "74b9662a69d67b91367a266ced2f618aacea0c4d731ddc4c8bec4228845120f5",
+    "download_journal.py": "ad1fb7104338342a39a5fb71745ab06210f1bc09998c3fcd8bb8b53a304c01a0",
+    "resumable_worker.py": "a245e69bf5cc447733aced1aae018f6fa3c85a3176e20ddee1d4b01fede0380a",
+    "static_download_plan.py": "9a4428d103c542c5535a8b8733b7f1c4b7f6ab0a8a35a57ae29e6d3167e185f5",
+    "queue_operations.py": "2ec66106757332eaf3dd5798377fac36fcf21eb27553f5c94f6bf6d379e442e2",
+    "download_settings.py": "d2a7459213db5259d6009ccdcf9568b1819d5fe89d965e01c4294fda9666713a",
+    "download_plan.py": "8cbeee26562321e2d2197a9652218d6bd0b5fff9fa972400f3cb01570ec92ad1",
+    "recycle_bin.py": "0e919428df8163982d7c97e3b39265ed845780ad7865166a87b0eb3bd61f2ebc",
+    "queue_recycle.py": "4f5b25cdcfcab7e0a7439f99a58d0aaf16dd7b5609b6178497a663a6c8358440",
+    "desktop_runtime.py": "f550a39f256ed221a354fe763aad0d9d1eb52e663e9addaf6c729d44adedd4a0",
+    "app_state.py": "78ac58c1204c736277b887f518c55c9036dd651a340bbb8bd5f5d0ccc7584e87"
+  },
+  "syntax": {
+    "safe_path_component": "e268ae9559b800ad0f619d7761212b00e2c5d27352a95fe0288ba8f8bc83afbe",
+    "unique_path": "f19119afd18e3c98cd6bb4e6d10e4fc92d71e55eae6121be122634fd28c7a3d7",
+    "valid_download": "42f945a4dabfa9b22867aa27caf1c0fe30b11402c37be3816b4d2a9923ef702f",
+    "_LegacyWorker": "f563e8f23dc0fcaa3423c885cb2f6d00e64dd29b71782ad76d4dbe449e8309a7",
+    "Worker": "0a07f7406422724e471ca806f4bc54a79533c4d4b5ddacde343feb2022ce38b9",
+    "ProfileScanWorker": "a2c8b75aa602776e06beb62e0c58fefe0c76c1d93e26c1e64eddf3b8bc93716f",
+    "App._prepare_download_destination": "6d4159b093581d2d6e76175c6009a2c2bf7c67745bc1f6119a1ca20a89d6f2b5",
+    "App._queue_worker_factory": "2ed791d9df72c8f1119dd93535678eb19ca05bc36a127ecf23c94ea2a1225106",
+    "App._queue_task_finished": "5ac86d58a219dfa8a6668b907fe1820f82bf3c38ce920e7c887f1e89c1ebb727",
+    "App._settle_queue_idle": "c64a3f80d9a12874b2baf6c09a5e470584f873198028a7b18e13522f04ec066f",
+    "App._start_queue": "f558d23b122e1e11eb8902770b32d97588b4a15a2cc85b899be35ab660981e68",
+    "App._queue_prepared": "ec59cc78bf8348c247716f28b80a14ef3f052ccfcee42635d035701becf59944",
+    "App._queue_insert_batch": "486be6c154a1fb1f784a6e15ce98b3fafa33ae8a21c3c03ba8407afbe2da2f88",
+    "App.resume_recoverable_jobs": "e06e3cedfa5482e76c110c24a32bd221f9a12f04a396190c40a12b22168d290c",
+    "App.download": "fc2a621d0c321dc2762f375c62bbe2a60952b61540930718a8b597cbadbeea08",
+    "App.scan_finished": "f2c5801b094f016f807437873c7e81839e0dfcb7cd6df383b921c4640a6b7611"
+  }
+}

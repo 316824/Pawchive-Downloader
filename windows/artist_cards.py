@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
+from artist_sources import pixiv_profile, source_for_profile, pixiv_provider
 from PySide6.QtCore import QObject, QThread, Signal, Slot, QTimer, QFile, QIODevice
 from PySide6.QtGui import QImageReader
 
@@ -41,6 +42,9 @@ ARTIST_ID_RE = re.compile(r"/user/([^/?#]+)", re.IGNORECASE)
 
 
 def normalize_profile(value: str) -> str:
+    pixiv = pixiv_profile(value)
+    if pixiv:
+        return pixiv
     match = PROFILE_RE.fullmatch(str(value or '').strip().rstrip('/'))
     if not match:
         return ''
@@ -51,12 +55,17 @@ def avatar_url(profile: str) -> str:
     normalized = normalize_profile(profile)
     if not normalized:
         return ''
+    if pixiv_profile(normalized):
+        return ''  # Resolve the current CDN avatar through the Pixiv provider.
     parsed = urlparse(normalized)
     source, _, artist_id = parsed.path.strip('/').split('/', 2)
     return f"https://pawchive.pw/icons/{source}/{artist_id}"
 
 
 def profile_id(profile: str) -> str:
+    pixiv = pixiv_profile(profile)
+    if pixiv:
+        return pixiv.rsplit('/', 1)[-1]
     match = ARTIST_ID_RE.search(normalize_profile(profile))
     return match.group(1) if match else ''
 
@@ -99,6 +108,7 @@ def _safe_cards(value):
         unlocked = [name for name, threshold in ACHIEVEMENTS if posts >= threshold]
         result[profile] = {
             'profile': profile,
+            'source': source_for_profile(profile),
             'artist_id': str(card.get('artist_id') or profile_id(profile)),
             'name': str(card.get('name') or 'Unknown Artist')[:160],
             'posts': posts,
@@ -145,6 +155,7 @@ def record_download(store, profile: str, *, posts=1, files=0, latest_download_ts
     if card['achievement'] == 'master' and not card.get('avatar_path'):
         card['avatar_status'] = 'pending'
     cards[profile] = card
+    card['source'] = source_for_profile(profile)
     store.set_setting('artist_cards', cards)
     card = dict(card)
     card['new_achievement'] = previous != card['achievement']
@@ -171,6 +182,7 @@ def update_artist_metadata(store, profile: str, *, name=None, avatar_path=None, 
         'avatar_path': '', 'avatar_status': 'missing',
     })
     card['artist_id'] = profile_id(profile)
+    card['source'] = source_for_profile(profile)
     if name:
         card['name'] = str(name).strip()[:160] or 'Unknown Artist'
     if avatar_path:
@@ -205,11 +217,18 @@ class ArtistMetadataWorker(QThread):
 
     def __init__(self, profile, parent=None):
         super().__init__(parent); self.profile = normalize_profile(profile)
+        self.pixiv = pixiv_provider(parent) if pixiv_profile(self.profile) else None
 
     def run(self):
         if not self.profile:
             self.result.emit('', 'Unknown Artist', '', 'invalid_profile'); return
         try:
+            if self.pixiv is not None:
+                metadata = self.pixiv.fetch_artist_metadata(self.profile, interrupted=self.isInterruptionRequested)
+                if not self.isInterruptionRequested():
+                    self.result.emit(self.profile, str(metadata.get('name') or 'Unknown Artist')[:160],
+                                     str(metadata.get('avatar_url') or ''), '')
+                return
             from popular_features import _read_bytes, MAX_HTML_BYTES
             with requests.Session() as session:
                 payload, encoding = _read_bytes(session, self.profile, self, MAX_HTML_BYTES, subdomains=False)
@@ -339,6 +358,7 @@ class AvatarFetchWorker(QThread):
         super().__init__(parent)
         self.data_dir = Path(data_dir).resolve()
         self.profile = normalize_profile(profile)
+        self.pixiv = pixiv_provider(parent, data_dir=self.data_dir) if pixiv_profile(self.profile) else None
 
     def run(self):
         if not self.profile:
@@ -347,6 +367,9 @@ class AvatarFetchWorker(QThread):
         target_dir = self.data_dir / 'artist-cards'
         temporary = None
         try:
+            if self.pixiv is not None:
+                self._pixiv_avatar(target_dir)
+                return
             if self.isInterruptionRequested(): raise OSError('cancelled')
             target_dir.mkdir(parents=True, exist_ok=True)
             if target_dir.is_symlink() or (hasattr(target_dir,'is_junction') and target_dir.is_junction()):
@@ -404,12 +427,41 @@ class AvatarFetchWorker(QThread):
             finally:
                 if response is not None: response.close()
                 session.close()
-        except (requests.RequestException, OSError, ValueError) as error:
+        except (requests.RequestException, OSError, ValueError, RuntimeError) as error:
             try:
                 if temporary is not None: temporary.unlink(missing_ok=True)
             except (OSError, UnboundLocalError):
                 pass
             self.result.emit(self.profile, '', str(error)[:80])
+
+    def _pixiv_avatar(self, target_dir):
+        """Keep Pixiv networking separate; reuse the bounded local avatar cache."""
+        temporary = None
+        try:
+            if self.isInterruptionRequested(): raise OSError('cancelled')
+            metadata = self.pixiv.fetch_artist_metadata(self.profile, interrupted=self.isInterruptionRequested)
+            from artist_sources import pixiv_image_url
+            url = metadata.get('avatar_url') or ''
+            if not pixiv_image_url(url): raise ValueError('invalid_avatar_url')
+            payload = self.pixiv.fetch_image_bytes(url, referer=self.profile, interrupted=self.isInterruptionRequested)
+            if not payload or len(payload) > MAX_AVATAR_BYTES: raise ValueError('avatar_too_large')
+            target_dir.mkdir(parents=True, exist_ok=True)
+            if (target_dir.is_symlink() or getattr(target_dir, 'is_junction', lambda: False)()
+                    or target_dir.resolve().parent != self.data_dir): raise ValueError('invalid_avatar_path')
+            digest = hashlib.sha256(self.profile.encode('utf-8')).hexdigest()
+            descriptor, filename = tempfile.mkstemp(dir=target_dir, prefix=f'.{digest}-', suffix='.tmp')
+            temporary = Path(filename)
+            with os.fdopen(descriptor, 'wb') as stream: stream.write(payload)
+            with _avatar_reader(temporary) as (reader, suffix):
+                if reader.read().isNull(): raise ValueError('invalid_avatar_image')
+            if self.isInterruptionRequested(): raise OSError('cancelled')
+            target = (target_dir / f'{digest}{suffix}').resolve()
+            if target.parent != target_dir.resolve(): raise ValueError('invalid_avatar_path')
+            temporary.replace(target)
+            self.result.emit(self.profile, str(target), '')
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 class ArtistAvatarLoader(QObject):

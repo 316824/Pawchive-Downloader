@@ -1,4 +1,4 @@
-# Pawchive Downloader · Windows 界面设计
+# XphOS · Windows 界面设计
 
 此设计已整合至 Windows v1.1.0。默认窗口为 1180 × 941，会根据屏幕可用区域调整；缩小后两侧工作区独立滚动。后台、日程、恢复和邀请功能的使用说明见 [README](README.md)。
 

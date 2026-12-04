@@ -12,6 +12,7 @@ import re
 import sqlite3
 import zlib
 from urllib.parse import urlparse
+from artist_sources import pixiv_profile, source_for_profile
 
 PREFIX='PAWCHIVE_V1:'
 MAX_CODE_CHARS=1024*1024
@@ -39,6 +40,8 @@ class MigrationResult:
 
 def _profile(value):
     if not isinstance(value,str) or len(value)>512 or any(ord(char)<33 or ord(char)==127 for char in value): return ''
+    pixiv=pixiv_profile(value)
+    if pixiv:return pixiv
     match=PROFILE_RE.fullmatch(value)
     if not match: return ''
     try:
@@ -49,6 +52,7 @@ def _profile(value):
 
 
 def _avatar(profile):
+    if pixiv_profile(profile):return ''
     return profile.replace('/user/','/').replace('https://pawchive.pw/','https://pawchive.pw/icons/',1)
 
 
@@ -299,6 +303,7 @@ def import_code(store,code,subscription_store=None):
             aliases=[key for key in cards if _profile(key)==profile]
             old_card=next((cards[key] for key in aliases if isinstance(cards[key],dict)),{})
             card={**old_card,'profile':profile,'artist_id':merged['artist_id'],'name':merged['name'],
+                  'source':source_for_profile(profile),
                   'posts':merged['posts'],'files':merged['files'],'avatar_url':merged['avatar_url'],
                   'latest_download_ts':merged['download_ts']}
             card.setdefault('avatar_path',''); card.setdefault('avatar_status','missing')
@@ -310,6 +315,7 @@ def import_code(store,code,subscription_store=None):
             if merged.get('subscription') is not None:
                 old_sub=next((item for item in subs if isinstance(item,dict) and _profile(item.get('profile'))==profile),{})
                 sub={**old_sub,**merged['subscription'],'profile':profile,'id':merged['artist_id'],'name':merged['name'],
+                     'source':source_for_profile(profile),
                      'avatar_url':merged['avatar_url']}
                 sub.setdefault('avatar_path','')
                 subs=[item for item in subs if not isinstance(item,dict) or _profile(item.get('profile'))!=profile]

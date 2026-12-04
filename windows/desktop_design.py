@@ -106,12 +106,12 @@ COPY = {
 
 # Keep bulk actions in the same language and button system as the queue.
 for _language,_captions in {
-    '简体中文':('批量选择','取消选中','删除任务','选择任务'),
-    '繁體中文':('批次選取','取消選取','刪除工作','選取工作'),
-    'English':('Select multiple','Cancel selection','Remove tasks','Select task'),
-    '日本語':('一括選択','選択を解除','タスクを削除','タスクを選択'),
+    '简体中文':('批量选择','取消选中','删除任务','选择任务','全部选中'),
+    '繁體中文':('批次選取','取消選取','刪除工作','選取工作','全部選取'),
+    'English':('Select multiple','Cancel selection','Remove tasks','Select task','Select all'),
+    '日本語':('一括選択','選択を解除','タスクを削除','タスクを選択','すべて選択'),
 }.items():
-    COPY[_language].update(zip(('queue_bulk_select','queue_bulk_cancel','queue_bulk_delete','queue_select_task'),_captions))
+    COPY[_language].update(zip(('queue_bulk_select','queue_bulk_cancel','queue_bulk_delete','queue_select_task','queue_bulk_all'),_captions))
 
 
 for _language,_captions in {
@@ -174,7 +174,7 @@ class RoundedLogo(QWidget):
         super().__init__(parent)
         self.pixmap=QIcon(str(path)).pixmap(128,128)
         self.setFixedSize(44,44)
-        self.setAccessibleName('Pawchive')
+        self.setAccessibleName('XphOS')
 
     def paintEvent(self,event):
         painter=QPainter(self)
@@ -619,6 +619,28 @@ class DownloadQueueWidget(QFrame):
 
     def toggle_bulk_mode(self):self.set_bulk_mode(not self._bulk_mode)
 
+    def _selection_order(self):
+        """Include deferred cards without creating them on a bulk click."""
+        mounted=list(self._order);seen=set(mounted);ordered=[];cursor=0
+        for index,item in self._pending_items:
+            item_id=str(QueueItemWidget._item_value(item,'id','key','post_url','url',default='') or id(item))
+            if item_id in seen:continue
+            while cursor<len(mounted) and len(ordered)<index:
+                ordered.append(mounted[cursor]);cursor+=1
+            ordered.append(item_id);seen.add(item_id)
+        ordered.extend(mounted[cursor:])
+        return ordered
+
+    def select_all(self):
+        """Select the accepted queue model, including not-yet-mounted cards."""
+        if not self._bulk_mode:return False
+        selected=set(self._selection_order())
+        if selected==self._selected:return False
+        self._selected=selected
+        for item_id,row in self._rows.items():row.set_selected(item_id in selected)
+        self._emit_selection()
+        return True
+
     def set_bulk_mode(self,enabled):
         enabled=bool(enabled)
         if enabled==self._bulk_mode:return
@@ -666,6 +688,7 @@ class DownloadQueueWidget(QFrame):
             row_id = str(row_id or id(item))
             wanted.append((row_id, item))
         wanted_ids = {row_id for row_id, _ in wanted}
+        self._selected.intersection_update(wanted_ids)
         for row_id in list(self._order):
             if row_id not in wanted_ids:
                 self.remove_item(row_id, emit=False)
@@ -723,7 +746,11 @@ class DownloadQueueWidget(QFrame):
             if str(QueueItemWidget._item_value(item,'id','key','post_url','url',default='') or id(item))!=item_id]
         row = self._rows.pop(item_id, None)
         if row is None:
-            return len(self._pending_items)!=before
+            removed=len(self._pending_items)!=before
+            if removed:
+                self._selected.discard(item_id)
+                if emit:self._emit_selection()
+            return removed
         if item_id in self._order:
             self._order.remove(item_id)
         self._selected.discard(item_id)
@@ -793,7 +820,7 @@ class DownloadQueueWidget(QFrame):
         self._emit_selection()
 
     def _emit_selection(self):
-        self.selectionChanged.emit([item_id for item_id in self._order if item_id in self._selected])
+        self.selectionChanged.emit([item_id for item_id in self._selection_order() if item_id in self._selected])
 
     def _emit_order(self):
         self.orderChanged.emit(list(self._order))
@@ -943,10 +970,10 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     header.setSpacing(14)
     w.logo=RoundedLogo(icon_path)
     header.addWidget(w.logo)
-    w.heading = text_label('Pawchive', 'brand')
-    w.heading.setText('Pawchive')
+    w.heading = text_label('XphOS', 'brand')
+    w.heading.setText('XphOS')
     header.addWidget(w.heading,1)
-    w.edition = text_label('DESKTOP  /  1.4.1', 'edition')
+    w.edition = text_label('DESKTOP  /  1.5', 'edition')
     header.addWidget(w.edition)
     w.reward_badge = text_label('', 'rewardBadge')
     w.reward_badge.setMinimumWidth(120)
@@ -978,7 +1005,7 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     w.focus_button.setObjectName('toolButton')
     w.focus_button.setFixedHeight(40)
     w.focus_button.setMinimumWidth(106)
-    w.focus_button.setProperty('selected',w.logs_hidden)
+    w.focus_button.setProperty('selected',not w.logs_hidden)
     w.focus_button.clicked.connect(w.toggle_logs)
     w.layout_button = QPushButton()
     w.layout_button.setObjectName('toolButton')
@@ -1284,6 +1311,10 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     w.queue_top_button.clicked.connect(lambda: getattr(w,'handle_queue_selection_action',lambda *_: None)('top'))
     queue_toolbar.addWidget(w.queue_top_button)
     queue_toolbar.addStretch(1)
+    w.queue_select_all_button=QPushButton()
+    w.queue_select_all_button.setObjectName('queueBulkButton');w.queue_select_all_button.setFixedHeight(32)
+    w.queue_select_all_button.hide()
+    queue_toolbar.addWidget(w.queue_select_all_button)
     w.queue_delete_button=QPushButton()
     w.queue_delete_button.setObjectName('queueBulkButton');w.queue_delete_button.setFixedHeight(32)
     w.queue_delete_button.hide()
@@ -1315,6 +1346,11 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
         w.queue_delete_button.setAccessibleName(labels['queue_bulk_delete'])
         w.queue_delete_button.setVisible(active)
         w.queue_delete_button.setEnabled(bool(w.download_queue._selected))
+        w.queue_select_all_button.setText(labels['queue_bulk_all'])
+        w.queue_select_all_button.setToolTip(labels['queue_bulk_all'])
+        w.queue_select_all_button.setAccessibleName(labels['queue_bulk_all'])
+        w.queue_select_all_button.setVisible(active)
+        w.queue_select_all_button.setEnabled(bool(w.download_queue._rows or w.download_queue._pending_items))
         queue_toolbar.activate()
     def remove_bulk_selection():
         if not w.download_queue.bulk_mode:return
@@ -1322,6 +1358,7 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
         finally:w.download_queue.set_bulk_mode(False)
     w._refresh_queue_bulk_actions=refresh_bulk_actions
     w.queue_cancel_selected_button.clicked.connect(w.download_queue.toggle_bulk_mode)
+    w.queue_select_all_button.clicked.connect(w.download_queue.select_all)
     w.queue_delete_button.clicked.connect(remove_bulk_selection)
     w.download_queue.bulkModeChanged.connect(refresh_bulk_actions)
     w.download_queue.selectionChanged.connect(lambda _:refresh_bulk_actions())
@@ -1384,7 +1421,7 @@ def build_interface(w, *, ThemeSwitch, SoftComboBox, GlowButton, GlowCheckBox,
     footer_left.setSpacing(0)
     footer_left.addWidget(w.footer_hint)
     versions=QHBoxLayout()
-    versions.addWidget(text_label('v1.4.1','footerHint'))
+    versions.addWidget(text_label('v1.5','footerHint'))
     w.check_updates_button=QPushButton(t(w.lang,'检查更新'))
     w.check_updates_button.setObjectName('updateCheckButton')
     w.check_updates_button.setFlat(True)

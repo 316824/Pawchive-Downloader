@@ -4,6 +4,8 @@ from ui_i18n import t
 
 
 COPY = {
+    '输入 Pawchive / Pixiv 画师主页或数字 ID': ('輸入 Pawchive / Pixiv 畫師首頁或數字 ID', 'Enter a Pawchive / Pixiv artist URL or numeric ID', 'Pawchive / Pixivの作家URLまたは数字のIDを入力'),
+    '请输入完整的 Pawchive / Pixiv 画师主页或数字 ID。': ('請輸入完整的 Pawchive / Pixiv 畫師首頁或數字 ID。', 'Enter a complete Pawchive / Pixiv artist URL or numeric ID.', 'Pawchive / Pixivの作家URL全体または数字のIDを入力してください。'),
     '画师更新订阅': ('畫師更新訂閱', 'Artist subscriptions', '作家の更新購読'),
     '后台检查最多同时访问 3 位画师；新画集会显示红点提醒。': ('背景檢查最多同時存取 3 位畫師；新圖集以紅點提醒。', 'Checks visit at most 3 artists at a time. New collections show a red dot.', '最大3名の作家を同時に確認し、新しいコレクションを赤い点でお知らせします。'),
     '输入 Pawchive 画师主页或数字 ID': ('輸入 Pawchive 畫師首頁或數字 ID', 'Enter a Pawchive artist URL or numeric ID', 'Pawchiveの作家URLまたは数字のIDを入力'),

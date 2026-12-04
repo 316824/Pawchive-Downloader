@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushBu
 from shiboken6 import isValid
 
 from artist_cards import normalize_profile, avatar_url
+from artist_sources import pixiv_profile, pixiv_provider
 from link_utils import parse_url
 from ui_i18n import language_for
 
@@ -35,6 +36,8 @@ def text(parent, key):
 
 def input_profiles(value):
     value=str(value or '').strip()
+    pixiv=pixiv_profile(value)
+    if pixiv:return (pixiv,)
     if re.fullmatch(r'[0-9]{1,20}', value):
         return tuple(f'https://pawchive.pw/{platform}/user/{value}' for platform in ('fanbox','patreon'))
     link=parse_url(value)
@@ -65,7 +68,7 @@ def _image_bytes(data):
     finally: buffer.close()
 
 
-def lookup_profiles(profiles, *, interrupted=lambda:False, session=None):
+def lookup_profiles(profiles, *, interrupted=lambda:False, session=None, pixiv_downloader=None):
     """An HTTP 200 without an artist header is not a positive result."""
     owned=session is None
     session=session or requests.Session()
@@ -77,6 +80,21 @@ def lookup_profiles(profiles, *, interrupted=lambda:False, session=None):
             if interrupted(): break
             profile=normalize_profile(profile)
             if not profile: continue
+            if pixiv_profile(profile):
+                try:
+                    provider=pixiv_downloader or pixiv_provider()
+                    metadata=provider.fetch_artist_metadata(profile,interrupted=interrupted)
+                    data=b''
+                    if metadata.get('avatar_url'):
+                        try:
+                            payload=provider.fetch_image_bytes(metadata['avatar_url'],referer=profile,interrupted=interrupted)
+                            if len(payload)<=MAX_AVATAR_BYTES:data=_image_bytes(payload)
+                        except Exception:pass
+                    if not interrupted():
+                        result.append(dict(profile=profile,name=str(metadata.get('name') or 'Unknown Artist')[:160],
+                                           avatar=data,platform='Pixiv',source='pixiv'))
+                except Exception:pass
+                continue
             try:
                 response=_response(session,profile,timeout=(6,12),subdomains=False)
                 try:
@@ -112,9 +130,11 @@ class ArtistLookupWorker(QThread):
 
     def __init__(self, profiles, parent=None):
         super().__init__(parent); self.profiles=tuple(profiles)
+        self.pixiv=pixiv_provider(parent) if any(pixiv_profile(value) for value in profiles) else None
 
     def run(self):
-        self.result.emit(lookup_profiles(self.profiles,interrupted=self.isInterruptionRequested))
+        options={'pixiv_downloader':self.pixiv} if self.pixiv is not None else {}
+        self.result.emit(lookup_profiles(self.profiles,interrupted=self.isInterruptionRequested,**options))
 
 
 class ArtistChoiceCard(QPushButton):
@@ -179,7 +199,10 @@ class ArtistLookupOperation(QObject):
 
     def start(self):
         if self._done:return
-        profiles=input_profiles(self.value)
+        value=self.value
+        if (str(value or '').strip().isdigit() and getattr(self.parent(),'_download_source','pawchive')=='pixiv'):
+            value='https://www.pixiv.net/users/'+str(value).strip()
+        profiles=input_profiles(value)
         if not profiles:
             self._warning('invalid');self._finish('');return
         worker=ArtistLookupWorker(profiles,self.parent());self.worker=worker

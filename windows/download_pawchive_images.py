@@ -244,10 +244,10 @@ def valid_download(path, extension, content_type=''):
     checker=checks.get(ext)
     return checker(head) if checker else True
 TEXT = {
- '简体中文': {'title':'Pawchive 图片下载器','browse':'浏览…','start':'开始下载','ready':'准备就绪','working':'正在获取帖子附件…','done':'下载完成','open_folder':'打开文件夹','empty':'没有找到原图附件。','choose':'选择文件夹','error':'出错了'},
- 'English': {'title':'Pawchive Image Downloader','browse':'Browse…','start':'Download images','ready':'Ready','working':'Finding post attachments…','done':'Download complete','open_folder':'Open folder','empty':'No original attachment links were found.','choose':'Choose a folder','error':'Something went wrong'},
- '日本語': {'title':'Pawchive 画像ダウンローダー','browse':'参照…','start':'ダウンロード','ready':'準備完了','working':'添付画像を確認中…','done':'ダウンロード完了','open_folder':'フォルダーを開く','empty':'元画像のリンクが見つかりません。','choose':'フォルダーを選択','error':'エラー'},
- '繁體中文': {'title':'Pawchive 圖片下載器','browse':'瀏覽…','start':'開始下載','ready':'準備就緒','working':'正在取得貼文附件…','done':'下載完成','open_folder':'開啟資料夾','empty':'找不到原圖附件。','choose':'選擇資料夾','error':'發生錯誤'}
+ '简体中文': {'title':'XphOS','browse':'浏览…','start':'开始下载','ready':'准备就绪','working':'正在获取帖子附件…','done':'下载完成','open_folder':'打开文件夹','empty':'没有找到原图附件。','choose':'选择文件夹','error':'出错了'},
+ 'English': {'title':'XphOS','browse':'Browse…','start':'Download images','ready':'Ready','working':'Finding post attachments…','done':'Download complete','open_folder':'Open folder','empty':'No original attachment links were found.','choose':'Choose a folder','error':'Something went wrong'},
+ '日本語': {'title':'XphOS','browse':'参照…','start':'ダウンロード','ready':'準備完了','working':'添付画像を確認中…','done':'ダウンロード完了','open_folder':'フォルダーを開く','empty':'元画像のリンクが見つかりません。','choose':'フォルダーを選択','error':'エラー'},
+ '繁體中文': {'title':'XphOS','browse':'瀏覽…','start':'開始下載','ready':'準備就緒','working':'正在取得貼文附件…','done':'下載完成','open_folder':'開啟資料夾','empty':'找不到原圖附件。','choose':'選擇資料夾','error':'發生錯誤'}
 }
 AUX_TEXT = {
  '简体中文': {'profile_hint':'请输入画师主页链接。','profile_valid':'✓ 画师主页链接有效','folder_needed':'✓ 链接有效；请先选择图片保存文件夹','profile_invalid':'链接格式无效：请输入 pawchive.pw 下的完整画师主页链接。','note_titles':'默认：每个图集分别保存到以标题命名的文件夹中。','note_flat':'已关闭分文件夹；可选择按发布日期排序并为图片编号。','scan_status':'正在扫描画师主页标题…','scan_failed':'扫描失败','empty_scan':'没有扫描到完整图集标题。','close_wait':'正在停止并清理未完成的图集…','cache_cleared':'临时缓存和未使用背景已清理；下载文件未受影响。','cache_failed':'缓存清理失败：{}','log_copied':'日志已复制到剪贴板。','copy_tooltip':'复制日志','cache_tooltip':'清理临时缓存和未使用背景','choose_title':'选择要下载的图集','choose_summary':'扫描到 {count} 个图集。点击封面卡片选择。','select_all':'全选','select_none':'全不选','cover_missing':'封面暂不可用','no_direct':'无直链文件','back_top':'回到顶部','ok':'确定','cancel':'取消','scan_window':'正在寻找图集','scan_searching':'正在沿着画师主页寻找图集…','scan_paused':'扫描已暂停','scan_finishing':'正在完成当前图集…','scan_count':'已扫描 {pages} 页 · 找到 {posts} 个图集','unknown':'未知','cancelled':'用户已停止下载','bad_content':'响应内容与文件类型不匹配（Content-Type: {content_type}）','download_failed':'下载失败（已重试4次）：{title} / {filename} — {error}','album_failed':'下载中止：图集“{title}”的文件连续失败，已停止以避免留下不完整图集。','download_fail_prefix':'下载失败','no_selected':'没有找到所选图集。','pause':'暂停','resume':'继续','finish':'结束扫描','file_progress':'正在下载{count}：{name} · {current:.1f}/{total:.1f} MB','unknown_progress':'正在下载{count}：{name} · 已接收 {current:.1f} MB'},
@@ -1389,6 +1389,9 @@ class ScanAnimation(QDialog):
         self.auto_queue_check=factory(ui_text(getattr(parent,'lang','简体中文'),'扫描结束后自动加入下载队列'))
         self.auto_queue_check.setProperty('lightTheme',not getattr(parent,'_dark',True))
         self.auto_queue_check.setObjectName('scanAutoQueue')
+        # Mouse toggles must not steal the game's WASD/arrow-key focus. Tab
+        # focus still lets keyboard users reach and toggle this setting.
+        self.auto_queue_check.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         settings=getattr(parent,'settings',None)
         if settings is not None:
             self.auto_queue_check.setChecked(settings.value('download/scan_auto_confirm',False,type=bool))
@@ -1725,7 +1728,7 @@ class App(QWidget):
         install_preferences(self)
         from update_checker import install_update_checker
         self.update_controller=install_update_checker(self,self.update_button,services.store if services else None,
-            current_version='v1.4.1',manual_button=self.check_updates_button,
+            current_version='v1.5',manual_button=self.check_updates_button,
             delay_ms=None if QApplication.platformName()=='offscreen' else 1800)
         install_window_chrome(self, title=TEXT[self.lang]['title'])
         self.background_layer=BackgroundLayer(self)
@@ -1849,7 +1852,7 @@ class App(QWidget):
             self.services.store.set_setting('language',l); self.services.update_language()
         if self.language.currentText()!=l:
             blocked=self.language.blockSignals(True); self.language.setCurrentText(l); self.language.blockSignals(blocked)
-        t=TEXT[l]; self.setWindowTitle(t['title']); self.heading.setText('Pawchive'); self.browse.setText(t['browse']); self.start.setText(t['start'])
+        t=TEXT[l]; self.setWindowTitle(t['title']); self.heading.setText('XphOS'); self.browse.setText(t['browse']); self.start.setText(t['start'])
         chrome=getattr(self,'_pawchive_window_chrome',None)
         if chrome is not None:
             chrome.set_title(t['title'])
@@ -2394,7 +2397,7 @@ class App(QWidget):
         self.focus_button.setText(ui_text(self.lang,'展开日志' if self.logs_hidden else '收起日志'))
         self.focus_button.setAccessibleName(self.focus_button.toolTip())
         self.footer_hint.setText(self.ui_text()['expand' if self.logs_hidden else 'focus'])
-        self.focus_button.setProperty('selected',self.logs_hidden)
+        self.focus_button.setProperty('selected',not self.logs_hidden)
         self.focus_button.style().unpolish(self.focus_button); self.focus_button.style().polish(self.focus_button)
     def _cancel_lookup_and_batch(self):
         self.cancel_batch_artists()
@@ -4131,7 +4134,13 @@ class App(QWidget):
             self.background_layer.setGeometry(self.rect()); self.background_layer.lower(); self.background_layer.update()
         if hasattr(self,'overlay'): self.overlay.sync(); self.overlay.raise_()
 
+from pixiv_integration import install_pixiv_integration
+install_pixiv_integration(App)
+
 if __name__=='__main__':
+    if '--pixiv-self-test-output' in sys.argv:
+        from pixiv_smoke import run as run_pixiv_smoke
+        sys.exit(run_pixiv_smoke(Path(sys.argv[sys.argv.index('--pixiv-self-test-output')+1])))
     if '--self-test-output' in sys.argv:
         import argparse
         from smoke_test import run

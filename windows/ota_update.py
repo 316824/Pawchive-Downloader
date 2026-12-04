@@ -34,7 +34,7 @@ DOWNLOAD_DEADLINE = 600
 CDN_HOSTS = frozenset({'github.com', 'release-assets.githubusercontent.com',
                        'objects.githubusercontent.com', 'github-releases.githubusercontent.com'})
 _TAG = re.compile(r'^(?:Windows-)?v?[0-9]+\.[0-9]+(?:\.[0-9]+)?$', re.ASCII | re.I)
-_PACKAGE = re.compile(r'^PawchiveDownloader(?:-Windows)?(?:-x64)?(?:-v?[0-9]+\.[0-9]+(?:\.[0-9]+)?)?\.(exe|zip)$', re.ASCII | re.I)
+_PACKAGE = re.compile(r'^(?:PawchiveDownloader|XphOS)(?:-Windows)?(?:-x64)?(?:-v?[0-9]+\.[0-9]+(?:\.[0-9]+)?)?\.(exe|zip)$', re.ASCII | re.I)
 
 
 class UpdateError(OSError):
@@ -47,6 +47,19 @@ class StagedUpdate:
     exe: Path
     version: str
     sha256: str = ''
+
+
+def restart_environment(environ=None):
+    """Start an independent frozen instance, without reusing its parent's _MEI.
+
+    The updater outlives the application and starts the same EXE path again.
+    PyInstaller 6.9+ otherwise treats it as a worker of the old instance, whose
+    one-file extraction directory is removed during shutdown. Use the public
+    bootloader switch instead of altering its private _PYI_* bookkeeping.
+    """
+    environment = dict(os.environ if environ is None else environ)
+    environment['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    return environment
 
 
 def _digest(path):
@@ -250,8 +263,12 @@ def _choose_package(release):
     assets = tuple(getattr(release, 'assets', ()) or ())
     candidates = [asset for asset in assets if _PACKAGE.fullmatch(str(_asset_value(asset, 'name', '')))
                   and safe_asset_url(_asset_value(asset, 'url'), str(release.tag), _asset_value(asset, 'name'))]
-    candidates.sort(key=lambda asset: (not str(_asset_value(asset, 'name')).lower().endswith('.exe'),
-                                      str(_asset_value(asset, 'name')).lower() != 'pawchivedownloader-windows-x64.exe'))
+    preferred_names = ('xphos.exe', 'xphos-windows-x64.exe', 'pawchivedownloader-windows-x64.exe')
+    def priority(asset):
+        name = str(_asset_value(asset, 'name')).lower()
+        return (not name.endswith('.exe'),
+                preferred_names.index(name) if name in preferred_names else len(preferred_names))
+    candidates.sort(key=priority)
     if not candidates:
         raise UpdateError('此版本没有可内更的 Windows x64 附件，请前往 GitHub 下载。')
     return candidates[0], assets
@@ -297,7 +314,7 @@ def _unpack_package(package_path, destination, interrupted):
             if not item.is_dir() and _PACKAGE.fullmatch(path.name) and path.suffix.lower() == '.exe':
                 candidates.append(item)
         if len(candidates) != 1:
-            raise UpdateError('更新压缩包必须包含唯一的 Pawchive Windows EXE。')
+            raise UpdateError('更新压缩包必须包含唯一的 XphOS Windows EXE。')
         with archive.open(candidates[0]) as source, destination.open('xb') as target:
             total = 0
             while True:
@@ -418,6 +435,10 @@ function Start-Application([string]$FileName) {
     $start.FileName = $FileName
     $start.WorkingDirectory = [IO.Path]::GetDirectoryName($FileName)
     $start.UseShellExecute = $false
+    # The app is restarted at the same path after its previous one-file
+    # extraction has been cleaned up. Always request a fresh bootloader root,
+    # including a rollback launch, even when this script was started elsewhere.
+    $start.EnvironmentVariables['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
     return [Diagnostics.Process]::Start($start)
 }
 function Get-Sha256([string]$LiteralPath) {
@@ -454,7 +475,7 @@ try {
     [IO.File]::Replace((Join-Path $root 'owner.tmp'), (Join-Path $root 'owner.json'), [NullString]::Value)
     $parent = Get-Process -Id ([int]$config.parent_pid) -ErrorAction SilentlyContinue
     if ($parent -and $parent.StartTime.ToUniversalTime().ToFileTimeUtc() -eq [long]$config.parent_started) {
-        if (-not $parent.WaitForExit(120000)) { throw 'Pawchive did not exit within two minutes. No files were changed.' }
+        if (-not $parent.WaitForExit(120000)) { throw 'XphOS did not exit within two minutes. No files were changed.' }
     }
     if ((Get-Sha256 ([string]$config.source)) -ne $config.sha256) { throw 'Staged update checksum changed.' }
     if ((Get-Sha256 $target) -ne $config.old_sha256) { throw 'The installed application changed while waiting.' }
@@ -490,7 +511,7 @@ try {
         $failure | Set-Content -LiteralPath (Join-Path $root 'update-failed.txt') -Encoding UTF8
     }
     if ($env:PAWCHIVE_OTA_NO_ERROR_UI -ne '1') {
-        try { Add-Type -AssemblyName System.Windows.Forms; [void][Windows.Forms.MessageBox]::Show($failure, 'Pawchive update failed') } catch {}
+        try { Add-Type -AssemblyName System.Windows.Forms; [void][Windows.Forms.MessageBox]::Show($failure, 'XphOS update failed') } catch {}
     }
     exit 1
 }
@@ -554,4 +575,4 @@ def launch_updater(staged, target, pid):
     return subprocess.Popen([str(system/'cmd.exe'), '/d', '/c', 'updater.bat'], cwd=root,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
-        close_fds=True)
+        close_fds=True, env=restart_environment())

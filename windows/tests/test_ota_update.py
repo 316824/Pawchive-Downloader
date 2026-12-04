@@ -79,6 +79,15 @@ class OtaTests(unittest.TestCase):
         staged=self.stage();self.assertEqual(staged.exe.read_bytes(),executable())
         self.assertEqual(staged.sha256,hashlib.sha256(executable()).hexdigest())
         self.assertTrue(ota.cleanup_staged(staged));self.assertFalse(staged.root.exists())
+    def test_restart_environment_requests_independent_bootloader_without_mutating_caller(self):
+        original={'PATH':'user tools','TEMP':'user temp','PYINSTALLER_RESET_ENVIRONMENT':'0',
+                  '_PYI_APPLICATION_HOME_DIR':'old extracted files','_PYI_PARENT_PROCESS_LEVEL':'1'}
+        restarted=ota.restart_environment(original)
+        self.assertEqual(restarted['PYINSTALLER_RESET_ENVIRONMENT'],'1')
+        self.assertEqual(original['PYINSTALLER_RESET_ENVIRONMENT'],'0')
+        self.assertEqual(restarted['PATH'],original['PATH'])
+        self.assertEqual(restarted['_PYI_APPLICATION_HOME_DIR'],original['_PYI_APPLICATION_HOME_DIR'])
+        self.assertIsNot(restarted,original)
     def test_initial_repository_and_redirect_host_are_allowlisted(self):
         for url in ('http://github.com/316824/Pawchive-Downloader/releases/download/v1.4/a.exe',
                     'https://github.com/evil/Pawchive-Downloader/releases/download/v1.4/a.exe',
@@ -179,11 +188,13 @@ class OtaTests(unittest.TestCase):
             while not finished and time.monotonic()<deadline:self.app.processEvents();time.sleep(.002)
         self.assertEqual(finished,[True]);self.assertEqual(len(ready),1);self.assertTrue(progress)
         worker.wait(3000);ota.cleanup_staged(ready[0]);worker.deleteLater()
-    def native_app(self, name, exit_code=0):
+    def native_app(self, name, exit_code=0, *, require_fresh_environment=False):
         compiler=Path(os.environ['SystemRoot'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         self.assertTrue(compiler.is_file(), 'The Windows .NET Framework C# compiler is required for this fixture')
         source=self.root/(name+'.cs');target=self.root/(name+'.exe')
         source.write_text('using System;using System.IO;class Program {static int Main(){'
+            +('if(Environment.GetEnvironmentVariable("PYINSTALLER_RESET_ENVIRONMENT")!="1")return 19;'
+              if require_fresh_environment else '')+
             'File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"started-'+name+'.txt"),"started");'
             'return '+str(exit_code)+';}}',encoding='utf-8')
         result=subprocess.run([str(compiler),'/nologo','/platform:x64','/target:winexe',
@@ -196,12 +207,14 @@ class OtaTests(unittest.TestCase):
         staged=self.stage()
         folder=self.root/'中文 path & %PATH%';folder.mkdir();target=folder/'PawchiveDownloader.exe'
         shutil.copyfile(self.native_app('old'),target)
-        shutil.copyfile(self.native_app('new'),staged.exe)
+        shutil.copyfile(self.native_app('new',require_fresh_environment=True),staged.exe)
         staged=ota.StagedUpdate(staged.root,staged.exe,staged.version,ota._digest(staged.exe))
         parent=subprocess.Popen([sys.executable,'-c','import time;time.sleep(2)'])
         old=ota._digest(target)
         try:
-            with patch.dict(os.environ,{'PAWCHIVE_OTA_NO_ERROR_UI':'1'}):
+            with patch.dict(os.environ,{'PAWCHIVE_OTA_NO_ERROR_UI':'1','PYINSTALLER_RESET_ENVIRONMENT':'0',
+                     '_PYI_APPLICATION_HOME_DIR':str(self.root/'already-removed-MEI'),
+                     '_PYI_PARENT_PROCESS_LEVEL':'1','_PYI_ARCHIVE_FILE':str(target)}):
                 process=ota.launch_updater(staged,target,parent.pid)
             self.assertEqual(ota._digest(target),old)
             self.assertEqual(process.wait(timeout=35),0,
@@ -211,6 +224,29 @@ class OtaTests(unittest.TestCase):
             self.assertFalse(staged.root.exists());self.assertFalse(list(folder.glob('.pawchive-*')))
         finally:
             parent.wait(timeout=5)
+    @unittest.skipUnless(os.name=='nt','Windows restart environment integration')
+    def test_installer_and_direct_restart_both_request_a_fresh_frozen_root(self):
+        staged=self.stage();folder=self.root/'environment';folder.mkdir();target=folder/'PawchiveDownloader.exe'
+        shutil.copyfile(self.native_app('old'),target)
+        parent=subprocess.Popen([sys.executable,'-c','import time;time.sleep(.5)'])
+        try:
+            with patch.dict(os.environ,{'PYINSTALLER_RESET_ENVIRONMENT':'0'}),patch('ota_update.subprocess.Popen') as spawn:
+                ota.launch_updater(staged,target,parent.pid)
+                environment=spawn.call_args.kwargs['env']
+                self.assertEqual(environment['PYINSTALLER_RESET_ENVIRONMENT'],'1')
+                self.assertEqual(os.environ['PYINSTALLER_RESET_ENVIRONMENT'],'0')
+            # Verify the PowerShell restart independently of its launcher env.
+            shutil.copyfile(self.native_app('new',require_fresh_environment=True),staged.exe)
+            config=json.loads((staged.root/'install.json').read_text(encoding='utf-8'))
+            config['sha256']=ota._digest(staged.exe);ota._write_json(staged.root/'install.json',config)
+            system=Path(os.environ['SystemRoot'])/'System32'
+            environment=os.environ.copy();environment['PYINSTALLER_RESET_ENVIRONMENT']='0';environment['PAWCHIVE_OTA_NO_ERROR_UI']='1'
+            process=subprocess.Popen([str(system/'cmd.exe'),'/d','/c','updater.bat'],cwd=staged.root,
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW,env=environment)
+            self.assertEqual(process.wait(timeout=35),0)
+            self.assertTrue((folder/'started-new.txt').is_file())
+            self.assertFalse(staged.root.exists())
+        finally:parent.wait(timeout=5)
     @unittest.skipUnless(os.name=='nt','Windows rollback integration')
     def test_real_updater_rolls_back_unlaunchable_pe_and_preserves_failure_log(self):
         self._rollback_fixture(unlaunchable=True)

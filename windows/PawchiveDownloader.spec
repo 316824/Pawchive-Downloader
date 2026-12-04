@@ -15,7 +15,8 @@ a = Analysis(
     [str(directory / 'download_pawchive_images.py')],
     pathex=[str(directory)],
     binaries=[],
-    datas=[(str(directory / '1.ico'), '.'),(str(directory/'activation_public.json'),'.')]+translation_datas,
+    datas=[(str(directory / '1.ico'), '.'),(str(directory/'neko.ico'),'.'),
+           (str(directory/'activation_public.json'),'.')]+translation_datas,
     # These modules are imported from menu/dialog callbacks, so keeping them
     # explicit makes the frozen build independent of PyInstaller's optional
     # function-scope import analysis.
@@ -23,7 +24,10 @@ a = Analysis(
                    'queue_operations', 'queue_failure_ui','queue_recycle','recycle_ui','download_plan',
                    'update_checker','artist_migration','download_settings',
                    'static_download_plan','artist_lookup','batch_artists','subscription_preview','ota_update',
-                   'background_surfaces'],
+                   'background_surfaces','pixiv_integration','pixiv_plugin','source_journal',
+                   'directory_easter_egg','startup_presentation','windows_identity',
+                   'pixiv_core.web_login','pixiv_core.login_workers','PySide6.QtWebEngineCore',
+                   'PySide6.QtWebEngineWidgets'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[str(directory / 'runtime_windows_icu.py')],
@@ -34,7 +38,7 @@ a.binaries = without_system_icu(a.binaries)
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
-    name='PawchiveDownloader',
+    name='XphOS',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

@@ -64,7 +64,7 @@ TEXT={
  'affirmation1':('今天也给自己留了一点喜欢的空间。','今天也替自己留了一點喜歡的空間。','You made a little room for something you enjoy today.','今日も好きなもののための時間を作れました。'),
  'affirmation2':('走得慢也没关系，你的收藏与足迹都在。','走得慢也沒關係，你的收藏與足跡都在。','Your pace is enough. Your collection and memories are still here.','ゆっくりで大丈夫。お気に入りと足跡はここにあります。'),
  'affirmation3':('愿下一份灵感，刚好在你需要的时候出现。','願下一份靈感，剛好在你需要時出現。','May the next spark arrive just when you need it.','次のひらめきが、必要なときに届きますように。'),
- 'activation':('欢迎来到 Pawchive','歡迎來到 Pawchive','Welcome to Pawchive','Pawchiveへようこそ'),
+ 'activation':('欢迎来到 XphOS','歡迎來到 XphOS','Welcome to XphOS','XphOSへようこそ'),
  'activation_info':('首次使用需要设备专属邀请码。将下方设备码提供给维护者，再粘贴收到的邀请码。','首次使用需要裝置專屬邀請碼。請將下方裝置碼提供給維護者，再貼上收到的邀請碼。','First use requires a device-bound invitation. Share the device code with the maintainer, then paste your invitation.','初回は端末専用の招待コードが必要です。端末コードを管理者に伝え、受け取った招待コードを貼り付けてください。'),
  'device':('设备码','裝置碼','Device code','端末コード'),
  'copy_device':('复制设备码','複製裝置碼','Copy device code','端末コードをコピー'),

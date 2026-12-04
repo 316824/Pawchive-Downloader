@@ -37,7 +37,7 @@ def main():
     subprocess.run([sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean',
                     str(directory / 'PawchiveDownloader.spec')],
                    cwd=directory, env=env, check=True)
-    binary = directory / 'dist' / 'PawchiveDownloader.exe'
+    binary = directory / 'dist' / 'XphOS.exe'
     from PyInstaller.archive.readers import CArchiveReader
     archive = CArchiveReader(str(binary))
     bundled_icu = [name for name in archive.toc if is_icu_dll(name)]

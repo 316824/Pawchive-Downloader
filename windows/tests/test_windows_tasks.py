@@ -30,6 +30,8 @@ class WindowsTaskTests(unittest.TestCase):
         self.assertEqual(action.arguments,('--scheduled',self.id))
         node=ET.fromstring(build_task_xml(self.plan,action,self.sid))
         def text(path):return node.findtext(path,namespaces={'t':NS})
+        self.assertEqual(text('t:RegistrationInfo/t:Author'),'XphOS')
+        self.assertEqual(text('t:RegistrationInfo/t:Description'),'XphOS scheduled download')
         self.assertEqual(text('t:Principals/t:Principal/t:UserId'),self.sid)
         self.assertEqual(text('t:Principals/t:Principal/t:LogonType'),'InteractiveToken')
         self.assertEqual(text('t:Principals/t:Principal/t:RunLevel'),'LeastPrivilege')
@@ -39,6 +41,7 @@ class WindowsTaskTests(unittest.TestCase):
         self.assertEqual(text('t:Settings/t:ExecutionTimeLimit'),'PT0S')
         self.assertEqual(text('t:Actions/t:Exec/t:Command'),str(exe))
         self.assertEqual(text('t:Actions/t:Exec/t:Arguments'),'--scheduled '+self.id)
+        self.assertEqual(text('t:Actions/t:Exec/t:WorkingDirectory'),str(exe.parent))
         self.assertEqual(text('t:Triggers/t:TimeTrigger/t:StartBoundary'),'2031-04-15T12:00:00+00:00')
         self.assertNotIn('password',build_task_xml(self.plan,action,self.sid).decode('utf-16').lower())
 

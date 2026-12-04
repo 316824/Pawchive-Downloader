@@ -47,7 +47,7 @@ class SubscriptionDialog(QDialog):
         layout.addWidget(self.info)
         row = QHBoxLayout()
         self.profile = QLineEdit()
-        self.profile.setPlaceholderText(self.text('输入 Pawchive 画师主页或数字 ID'))
+        self.profile.setPlaceholderText(self.text('输入 Pawchive / Pixiv 画师主页或数字 ID'))
         self.add_button = QPushButton(self.text('添加'))
         self.add_button.clicked.connect(self.add_profile)
         row.addWidget(self.profile, 1)
@@ -120,7 +120,8 @@ class SubscriptionDialog(QDialog):
             except (ValueError, OverflowError, OSError):
                 pass
         name = record.get('name') or 'Unknown Artist'
-        return f"{name}  ·  ID {record.get('id', '')}  {marker} {status}\n" + self.text('最新记录：{date}', date=date)
+        from artist_sources import source_label
+        return f"{name}  ·  {source_label(profile)} · ID {record.get('id', '')}  {marker} {status}\n" + self.text('最新记录：{date}', date=date)
 
     def refresh(self):
         selected = self._selected_profile()
@@ -209,9 +210,12 @@ class SubscriptionDialog(QDialog):
         self.refresh()
 
     def add_profile(self):
-        value = normalize_profile(self.profile.text())
+        raw=self.profile.text().strip()
+        if raw.isdigit() and getattr(self.parent_window,'_download_source','pawchive')=='pixiv':
+            raw='https://www.pixiv.net/users/'+raw
+        value = normalize_profile(raw)
         if not value:
-            QMessageBox.warning(self, self.text('无法添加'), self.text('请输入完整的 Pawchive 画师主页或数字 ID。'))
+            QMessageBox.warning(self, self.text('无法添加'), self.text('请输入完整的 Pawchive / Pixiv 画师主页或数字 ID。'))
             return
         try:
             self.store.add(value)

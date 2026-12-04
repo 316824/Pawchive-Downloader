@@ -6,8 +6,8 @@ from feature_text import LANGUAGES, TEXT, tr
 
 # The source text is Simplified Chinese; translations follow LANGUAGES[1:].
 COPY = {
- '必须更新 Pawchive': ('必須更新 Pawchive', 'Pawchive update required', 'Pawchive の更新が必要です'),
- '此版本需要更新后才能继续使用，请下载新版本或退出软件。': ('此版本需要更新後才能繼續使用，請下載新版本或離開軟體。', 'Update Pawchive to continue. Download the new release or exit the app.', '利用を続けるには更新が必要です。新しい版をダウンロードするか終了してください。'),
+ '必须更新 Pawchive': ('必須更新 XphOS', 'XphOS update required', 'XphOS の更新が必要です'),
+ '此版本需要更新后才能继续使用，请下载新版本或退出软件。': ('此版本需要更新後才能繼續使用，請下載新版本或離開軟體。', 'Update XphOS to continue. Download the new release or exit the app.', '利用を続けるには更新が必要です。新しい版をダウンロードするか終了してください。'),
  '前往 GitHub 下载': ('前往 GitHub 下載', 'Download from GitHub', 'GitHub からダウンロード'),
  '退出软件': ('離開軟體', 'Exit app', 'アプリを終了'),
  '忽略此版本': ('略過此版本', 'Ignore this version', 'この版を無視'),
@@ -37,7 +37,7 @@ COPY = {
  '有画师更新': ('有畫師更新', 'Artist updates', '作家の更新があります'),
  '画师数量超过单次迁移上限（1000位）。': ('畫師數量超過單次遷移上限（1000位）。', 'A transfer can contain at most 1,000 artists.', '一度に移行できる作家は1,000名までです。'),
  '画师数据超过单次迁移大小上限。': ('畫師資料超過單次遷移大小上限。', 'The artist data exceeds the transfer size limit.', '作家データが移行サイズの上限を超えています。'),
- '退出 Pawchive': ('退出 Pawchive', 'Quit Pawchive', 'Pawchiveを終了'),
+ '退出 Pawchive': ('退出 XphOS', 'Quit XphOS', 'XphOS を終了'),
  '检测到当前下载任务正在进行，是否继续退出？': ('偵測到下載任務正在進行，是否仍要退出？', 'Downloads are in progress. Quit anyway?', 'ダウンロード中です。終了しますか？'),
  '正在整理图片编号…': ('正在整理圖片編號…', 'Organizing image numbers…', '画像の番号を整理中…'),
  '图片编号未完成，可重启后继续恢复': ('圖片編號未完成，可重新啟動後繼續恢復', 'Image numbering is unfinished. Restart to resume.', '画像の番号整理が未完了です。再起動後に再開できます。'),
@@ -144,13 +144,24 @@ COPY = {
  '清除当前背景': ('清除目前背景', 'Clear this background', 'この背景を削除'),
  '完成': ('完成', 'Done', '完了'),
  '当前缩略图不可用，将在下次编辑时重建。': ('目前縮圖無法使用，將於下次編輯時重建。', 'Preview unavailable. Edit the background to rebuild it.', 'プレビューを表示できません。背景の編集で再作成できます。'),
- '发现 Pawchive 新版本': ('發現 Pawchive 新版本', 'Pawchive update available', 'Pawchiveの更新があります'),
+ '发现 Pawchive 新版本': ('發現 XphOS 新版本', 'XphOS update available', 'XphOS の更新があります'),
  '忽略该版本': ('忽略此版本', 'Ignore this version', 'このバージョンを無視'),
  '稍后再说': ('稍後再說', 'Not now', '後で'),
  '前往下载': ('前往下載', 'Go to download', 'ダウンロードページへ'),
  '查看新版本的更新说明和下载页面': ('查看新版本說明與下載頁面', 'View release notes and downloads', '更新内容とダウンロードページを表示'),
  '● 发现新版本 {tag}': ('● 發現新版本 {tag}', '● Update available: {tag}', '● 新しいバージョン {tag}'),
 }
+
+# Keep existing callers and translation keys working after the product rename.
+# Only product captions are aliases: Pawchive remains the name of a download
+# source, and arbitrary artist names, URLs and user content must stay untouched.
+PRODUCT_CAPTION_ALIASES = {
+    '必须更新 Pawchive': '必须更新 XphOS',
+    '退出 Pawchive': '退出 XphOS',
+    '发现 Pawchive 新版本': '发现 XphOS 新版本',
+}
+for _legacy_caption, _current_caption in PRODUCT_CAPTION_ALIASES.items():
+    COPY[_current_caption] = COPY[_legacy_caption]
 
 # Validation errors originate in UI-independent storage/image code in English.
 # Keep that API stable and translate only when presenting them to the user.
@@ -189,6 +200,7 @@ def language_for(widget, default='简体中文'):
 
 
 def t(language, source, **values):
+    source = PRODUCT_CAPTION_ALIASES.get(source, source)
     index = LANGUAGES.index(language) if language in LANGUAGES else 0
     if source in ERROR_COPY:
         return source if index==2 else ERROR_COPY[source][{0:0,1:1,3:2}[index]]

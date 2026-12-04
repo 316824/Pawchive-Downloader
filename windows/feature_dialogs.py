@@ -714,7 +714,8 @@ class ArtistCardsDialog(QDialog):
             status = reward_tr(self.lang, 'artist_card_master') if card.get('achievement') == 'master' else self.text('已记录')
             detail = reward_tr(self.lang, 'artist_card_progress', posts=card.get('posts', 0), files=card.get('files', 0))
             avatar_path = avatar_paths.get(card['profile'],'')
-            description_text=f'✦ {title}  ·  ID {artist_id}\n{status}\n{detail}'
+            from artist_sources import source_label
+            description_text=f'✦ {title}  ·  {source_label(card["profile"])} · ID {artist_id}\n{status}\n{detail}'
             # The item supplies selection/focus only. Its delegate must not
             # paint the same avatar/text behind our transparent row widget.
             item = QListWidgetItem()
@@ -872,7 +873,7 @@ class ArtistCardsDialog(QDialog):
                 if callable(start): start()
 
     def add_artist(self):
-        value,ok=QInputDialog.getText(self,self.text('添加画师'),self.text('输入 Pawchive 画师主页或数字 ID'))
+        value,ok=QInputDialog.getText(self,self.text('添加画师'),self.text('输入 Pawchive / Pixiv 画师主页或数字 ID'))
         if not ok:return
         self._resolve_add(value)
 

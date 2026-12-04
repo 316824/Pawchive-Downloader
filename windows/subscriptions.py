@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
 from PySide6.QtCore import QThread, Signal
+from artist_sources import pixiv_profile, pixiv_post, pixiv_image_url, source_for_profile, pixiv_provider
 
 
 PROFILE_RE = re.compile(
@@ -26,6 +27,8 @@ MAX_UPDATE_POSTS = 10000
 
 
 def _post_url(value, profile):
+    if pixiv_profile(profile):
+        return pixiv_post(value)
     url = str(value or '').strip().rstrip('/')
     if (re.fullmatch(re.escape(profile) + r'/post/[^/?#\\\s]{1,256}', url)
             and url.rsplit('/', 1)[-1] not in {'.', '..'}):
@@ -65,6 +68,8 @@ def _safe_posts(values, profile):
                      (parsed.hostname or '').endswith('.pawchive.pw')))
         except ValueError:
             safe = False
+        if pixiv_profile(profile):
+            safe = pixiv_image_url(cover)
         if not safe:
             cover = ''
         result[url] = dict(url=url, title=str(item.get('title') or 'Untitled collection')[:500],
@@ -74,6 +79,9 @@ def _safe_posts(values, profile):
 
 
 def normalize_profile(value: str) -> str:
+    pixiv = pixiv_profile(value)
+    if pixiv:
+        return pixiv
     match = PROFILE_RE.fullmatch(str(value or "").strip().rstrip("/"))
     if not match:
         # Accept a bare numeric id as a convenience in the add dialog.
@@ -84,6 +92,9 @@ def normalize_profile(value: str) -> str:
 
 
 def profile_id(profile: str) -> str:
+    pixiv = pixiv_profile(profile)
+    if pixiv:
+        return pixiv.rsplit('/', 1)[-1]
     match = USER_ID_RE.search(normalize_profile(profile))
     return match.group(1) if match else ""
 
@@ -140,6 +151,7 @@ def _safe_record(value):
     except ValueError: checked_date = ''
     return {
         "profile": profile,
+        "source": source_for_profile(profile),
         "id": profile_id(profile),
         "name": str(value.get("name") or "Unknown Artist")[:160],
         "avatar_path": str(value.get("avatar_path") or "")[:512],
@@ -194,6 +206,7 @@ class SubscriptionStore:
                 # the supplied baseline), so it does not immediately notify.
                 existing = {
                     "profile": normalized, "id": profile_id(normalized),
+                    "source": source_for_profile(normalized),
                     "name": str(name or "Unknown Artist")[:160],
                     "avatar_path": str(avatar_path or "")[:512],
                     "baseline_ts": float(baseline_ts if baseline_ts is not None else now),
@@ -332,7 +345,8 @@ class SubscriptionStore:
         return sum(1 for item in self.list() if item.get("unread"))
 
 
-def fetch_latest(profile, *, timeout=(8, 20), session=None, baseline_ts=None, interrupted=None):
+def fetch_latest(profile, *, timeout=(8, 20), session=None, baseline_ts=None, interrupted=None,
+                 pixiv_downloader=None, pixiv_data_dir=None):
     """Read newest metadata and, for known baselines, each newer post once.
 
     A brand-new subscription reads only the first page to establish its
@@ -342,6 +356,17 @@ def fetch_latest(profile, *, timeout=(8, 20), session=None, baseline_ts=None, in
     normalized = normalize_profile(profile)
     if not normalized:
         raise ValueError("invalid_profile")
+    if pixiv_profile(normalized):
+        provider = pixiv_downloader or pixiv_provider(data_dir=pixiv_data_dir)
+        stop = interrupted or (lambda: False)
+        metadata = provider.fetch_artist_metadata(normalized, interrupted=stop)
+        posts = _safe_posts(provider.fetch_subscription_posts(normalized, baseline_ts=baseline_ts,
+                                                             interrupted=stop), normalized)
+        latest = max((post['timestamp'] for post in posts), default=float(baseline_ts or 0))
+        return {'profile': normalized, 'source': 'pixiv', 'latest_ts': latest,
+                'name': metadata.get('name') or 'Unknown Artist',
+                'avatar_url': metadata.get('avatar_url') or '', 'posts': posts,
+                'update_count': len(posts)}
     owned = session is None
     session = session or requests.Session()
     session.headers.setdefault("User-Agent", USER_AGENT)
@@ -413,6 +438,8 @@ class SubscriptionCheckWorker(QThread):
         self.subscription_store = subscription_store
         self.seed = seed
         self._stop = threading.Event()
+        self.pixiv = (pixiv_provider(parent, data_dir=getattr(subscription_store.store, 'data_dir', None))
+                      if any(pixiv_profile(item['profile']) for item in subscription_store.list()) else None)
 
     def stop(self):
         self._stop.set()
@@ -436,8 +463,9 @@ class SubscriptionCheckWorker(QThread):
             if self._stop.is_set():
                 return record, None, "cancelled"
             try:
+                options = {'pixiv_downloader': self.pixiv} if pixiv_profile(record['profile']) else {}
                 result = fetch_latest(record["profile"],baseline_ts=record.get('baseline_ts') if record.get('initialized') else None,
-                                      interrupted=self._stop.is_set)
+                                      interrupted=self._stop.is_set, **options)
                 return record, result, ""
             except Exception as error:  # network errors must not kill the UI
                 return record, None, str(error)[:160]

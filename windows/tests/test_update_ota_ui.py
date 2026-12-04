@@ -87,6 +87,36 @@ class UpdateUiFixture(unittest.TestCase):
 
 
 class UpdateDualTrackUiTests(UpdateUiFixture):
+    def test_update_title_is_canonical_and_does_not_repeat_the_release_name(self):
+        for tag,expected in (('Windows-v1.4.2','XphOS v1.4.2'),
+                             ('v1.5','XphOS v1.5')):
+            release=updates.parse_release(payload(tag,name='An arbitrary Windows release name',
+                body='# '+expected+'\n\n## 本次更新\n\n第一段正文。\n\n第二段正文。'))
+            dialog=updates.UpdateDialog(self.window,release)
+            self.assertEqual(dialog.windowTitle(),expected)
+            self.assertEqual(dialog.heading.text(),expected)
+            self.assertNotIn('An arbitrary Windows release name',[item.text() for item in dialog.findChildren(updates.QLabel)])
+            self.assertNotIn(expected,dialog.notes.toPlainText())
+            self.assertIn('本次更新',dialog.notes.toPlainText())
+            self.assertIn('第一段正文',dialog.notes.toPlainText())
+            dialog.deleteLater()
+
+    def test_notes_keep_markdown_lists_and_use_roomier_readable_paragraphs(self):
+        release=updates.parse_release(payload(body='## 下载优化\n\n- 第一项\n- 第二项\n\n独立的正文段落。'))
+        dialog=updates.UpdateDialog(self.window,release)
+        paragraphs=[];lists=[];block=dialog.notes.document().begin()
+        while block.isValid():
+            paragraphs.append(block.blockFormat())
+            if block.textList() is not None:lists.append(block.text())
+            block=block.next()
+        self.assertEqual(lists,['第一项','第二项'])
+        self.assertTrue(all(format.lineHeight()>=150 for format in paragraphs))
+        self.assertTrue(all(format.bottomMargin()>=8 for format in paragraphs))
+        self.assertGreaterEqual(dialog.notes.document().defaultFont().pointSizeF(),11)
+        self.assertEqual(dialog.notes.font().weight(),updates.QFont.Weight.Normal)
+        self.assertGreaterEqual(dialog.width(),650)
+        dialog.deleteLater()
+
     def test_latest_version_toast_prefers_one_line_in_all_languages(self):
         for language in ('简体中文','繁體中文','English','日本語'):
             with self.subTest(language=language):

@@ -15,6 +15,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSettings, QTimer,
 from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
+from shiboken6 import delete, isValid
 
 from app_state import AppState
 from desktop_runtime import DesktopRuntime
@@ -116,6 +117,12 @@ class QueueUiRegressionTests(unittest.TestCase):
         self.factory_patch.stop()
         self.request.assert_not_called()
         self.network.stop()
+        # This fixture owns the unparented INI backend. Flush and release it
+        # before deleting its directory, including queued Qt save requests.
+        self.settings.sync()
+        if isValid(self.settings):
+            delete(self.settings)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.temp.cleanup()
 
     def wait_until(self, condition, timeout=2000):

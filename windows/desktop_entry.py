@@ -1,8 +1,6 @@
 """Production entry point. Test-only window construction never touches user state."""
 import argparse
 from collections import deque
-import ctypes
-import os
 from pathlib import Path
 import sys
 import uuid
@@ -17,28 +15,20 @@ from desktop_runtime import DesktopRuntime, SingleInstance
 from desktop_visuals import rounded_icon
 from feature_dialogs import ActivationDialog
 from feature_text import tr
+from windows_identity import configure_windows_identity, register_notification_icon
 
 
 def _set_windows_app_user_model_id():
-    """Give Windows a stable taskbar identity for progress and icon updates."""
-    if os.name != 'nt':
-        return
-    try:
-        shell32 = ctypes.windll.shell32
-        shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [ctypes.c_wchar_p]
-        shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
-        shell32.SetCurrentProcessExplicitAppUserModelID('Pawchive.Downloader.Windows')
-    except (AttributeError, OSError, TypeError):
-        # Older Windows shells simply keep the default process identity.
-        pass
+    """Set the visible notification source; taskbar grouping is window-specific."""
+    configure_windows_identity()
 
 
 def run(window_class,argv=None):
-    parser=argparse.ArgumentParser(description='Pawchive Downloader for Windows')
+    parser=argparse.ArgumentParser(description='XphOS for Windows')
     parser.add_argument('--scheduled',type=lambda value:str(uuid.UUID(value)))
     args=parser.parse_args(argv)
     _set_windows_app_user_model_id()
-    app=QApplication(sys.argv[:1]); app.setApplicationName('PawchiveDownloader')
+    app=QApplication(sys.argv[:1]); app.setApplicationName('PawchiveDownloader'); app.setApplicationDisplayName('XphOS')
     from ui_i18n import install_qt_language
     # Keep Chinese glyph fallback and dialog metrics stable across Windows
     # locale/DPI combinations. Individual dialogs may still override sizes
@@ -56,8 +46,9 @@ def run(window_class,argv=None):
         instance=SingleInstance(store.data_dir)
         if not instance.acquire():
             sent=instance.forward({'command':'scheduled','id':args.scheduled} if args.scheduled else {'command':'show'})
-            if not sent and not args.scheduled:QMessageBox.information(None,'Pawchive',tr(language,'starting'))
+            if not sent and not args.scheduled:QMessageBox.information(None,'XphOS',tr(language,'starting'))
             return 0 if sent else 1
+        register_notification_icon(store.data_dir, icon_path)
         pending=deque(maxlen=16)
         instance.message.connect(pending.append)
         language=store.get_setting('language','简体中文')
@@ -70,6 +61,10 @@ def run(window_class,argv=None):
         if args.scheduled:runtime.startup_schedule_ids.add(args.scheduled)
         instance.message.disconnect(pending.append)
         window=window_class(services=runtime)
+        from window_taskbar_identity import attach_window_identity
+        attach_window_identity(window)
+        from startup_presentation import prepare_startup_window
+        prepare_startup_window(window)
         runtime.attach(window)
         for command in pending:runtime.handle_command(command)
         if args.scheduled:
@@ -89,7 +84,7 @@ def run(window_class,argv=None):
         if args.scheduled and store:
             try:(store.data_dir/'last-scheduler-error.txt').write_text(message,encoding='utf-8')
             except OSError:pass
-        else:QMessageBox.critical(None,'Pawchive',message)
+        else:QMessageBox.critical(None,'XphOS',message)
         return 1
     finally:
         if runtime:runtime.close()

@@ -447,6 +447,8 @@ class BackgroundLayer(QWidget):
         self.pixmap = QPixmap()
         self.overlay = DEFAULT_OVERLAY
         self.aspect = 1.0
+        self._scaled_background = QPixmap()
+        self._scaled_background_key = None
 
     def set_background(self, pixmap, overlay=DEFAULT_OVERLAY, aspect=1.0):
         self.pixmap = pixmap if isinstance(pixmap, QPixmap) else QPixmap()
@@ -459,7 +461,18 @@ class BackgroundLayer(QWidget):
 
     def clear_background(self):
         self.pixmap = QPixmap()
+        self._scaled_background = QPixmap()
+        self._scaled_background_key = None
         self.update()
+
+    def _background_for_size(self):
+        key = (self.pixmap.cacheKey(), self.width(), self.height(), self.devicePixelRatioF())
+        if key != self._scaled_background_key:
+            self._scaled_background = self.pixmap.scaled(
+                self.size(), Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation)
+            self._scaled_background_key = key
+        return self._scaled_background
 
     def paintEvent(self, event):
         if self.pixmap.isNull():
@@ -469,9 +482,7 @@ class BackgroundLayer(QWidget):
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.fillRect(self.rect(), QColor('#070a10'))
             target = QRectF(self.rect())
-            scaled = self.pixmap.scaled(target.size().toSize(),
-                                        Qt.AspectRatioMode.KeepAspectRatio,
-                                        Qt.TransformationMode.SmoothTransformation)
+            scaled = self._background_for_size()
             x = target.left() + (target.width() - scaled.width()) / 2
             y = target.top() + (target.height() - scaled.height()) / 2
             painter.drawPixmap(QPointF(x, y), scaled)

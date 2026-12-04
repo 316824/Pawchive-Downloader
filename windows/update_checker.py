@@ -24,11 +24,11 @@ from urllib.parse import quote, unquote, urlsplit
 import requests
 from ui_i18n import t, language_for
 from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices, QTextDocument
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QTextBlockFormat, QTextCursor, QTextDocument
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QTextBrowser, QVBoxLayout, QProgressBar
 
 
-CURRENT_VERSION = 'v1.4.1'
+CURRENT_VERSION = 'v1.5'
 LATEST_RELEASE_API = 'https://api.github.com/repos/316824/Pawchive-Downloader/releases/latest'
 RELEASE_ROOT = 'https://github.com/316824/Pawchive-Downloader/releases/tag/'
 IGNORED_VERSION_KEY = 'update_checker.ignored_version'
@@ -335,6 +335,58 @@ def _theme_tokens(window):
     return tokens
 
 
+def release_display_title(release):
+    """Use a stable product title, independent of GitHub's platform/name text."""
+    raw=re.sub(r'^Windows-', '', str(release.tag), flags=re.I)
+    match=_VERSION.fullmatch(raw)
+    version=release.version.canonical
+    if match and match[3] is None and parse_version(raw)==release.version:
+        version='.'.join(str(part) for part in release.version.core[:2])
+    return 'XphOS v'+version
+
+
+def _display_release_notes(release,language):
+    body=t(language,release.body) if release.body==EMPTY_NOTES else release.body
+    if body.endswith(TRUNCATED_NOTES):
+        body=body[:-len(TRUNCATED_NOTES)]+t(language,TRUNCATED_NOTES)
+    # Older releases repeat the product/version as a Markdown H1. Keep the
+    # authoritative dialog heading once, but preserve all substantive headings.
+    lines=body.splitlines()
+    if lines:
+        heading=re.fullmatch(r'#{1,2}\s+(?:XphOS|Pawchive(?:\s+Downloader)?)(?:\s+Windows)?\s+'
+            r'((?:Windows-)?[vV]?[0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*#*',lines[0].strip(),re.I)
+        if heading and parse_version(heading[1])==release.version:
+            body='\n'.join(lines[1:]).lstrip('\n')
+    return body
+
+
+def _format_release_notes(browser):
+    """Roomy body typography, scoped only to the update notes document."""
+    available=set(QFontDatabase.families())
+    preferred=('MiSans','HarmonyOS Sans SC','Microsoft YaHei UI','Yu Gothic UI','Segoe UI')
+    families=[name for name in preferred if name in available]
+    font=QFont(browser.font())
+    if families:font.setFamilies(families)
+    font.setPointSizeF(11.0)
+    font.setWeight(QFont.Weight.Normal)
+    font.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    browser.setFont(font)
+    document=browser.document();document.setDefaultFont(font)
+    block=document.begin()
+    while block.isValid():
+        # Preserve Markdown list structure, indentation and heading sizes.
+        cursor=QTextCursor(block);block_format=block.blockFormat()
+        block_format.setLineHeight(155.0,QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
+        block_format.setTopMargin(max(block_format.topMargin(),3))
+        block_format.setBottomMargin(max(block_format.bottomMargin(),8))
+        cursor.setBlockFormat(block_format)
+        block=block.next()
+    cursor=browser.textCursor()
+    cursor.movePosition(QTextCursor.MoveOperation.Start)
+    browser.setTextCursor(cursor)
+    browser.verticalScrollBar().setValue(browser.verticalScrollBar().minimum())
+
+
 class UpdateDialog(QDialog):
     ignored = Signal(str)
     update_requested = Signal()
@@ -344,23 +396,23 @@ class UpdateDialog(QDialog):
         super().__init__(parent)
         self.release=release;self.mandatory=bool(mandatory);self._allow_close=False
         self.lang=language_for(parent)
-        self.setWindowTitle(t(self.lang,'必须更新 Pawchive' if mandatory else '发现 Pawchive 新版本'))
-        self.resize(650,520)
+        self.setWindowTitle(release_display_title(release))
+        available=self.screen().availableGeometry() if self.screen() is not None else None
+        self.resize(min(760,available.width()-40) if available is not None else 760,
+                    min(610,available.height()-40) if available is not None else 610)
         self.setWindowModality(Qt.WindowModality.ApplicationModal if mandatory else Qt.WindowModality.WindowModal)
-        layout=QVBoxLayout(self);layout.setContentsMargins(22,22,22,22)
-        heading=QLabel(f'Pawchive {release.tag}');heading.setTextFormat(Qt.TextFormat.PlainText)
-        heading.setWordWrap(True);heading.setStyleSheet('font-size:21px;font-weight:600');layout.addWidget(heading)
-        title=QLabel(release.name);title.setTextFormat(Qt.TextFormat.PlainText);title.setWordWrap(True);layout.addWidget(title)
+        layout=QVBoxLayout(self);layout.setContentsMargins(24,24,24,24);layout.setSpacing(16)
+        self.heading=QLabel(release_display_title(release));self.heading.setTextFormat(Qt.TextFormat.PlainText)
+        self.heading.setWordWrap(True);self.heading.setStyleSheet('font-size:22px;font-weight:600');layout.addWidget(self.heading)
         self.notes=ReleaseNotesBrowser(self)
-        body=t(self.lang,release.body) if release.body==EMPTY_NOTES else release.body
-        if body.endswith(TRUNCATED_NOTES):
-            body=body[:-len(TRUNCATED_NOTES)]+t(self.lang,TRUNCATED_NOTES)
+        body=_display_release_notes(release,self.lang)
         self.notes.document().setMarkdown(body,QTextDocument.MarkdownFeature.MarkdownDialectGitHub |
             QTextDocument.MarkdownFeature.MarkdownNoHTML)
+        _format_release_notes(self.notes)
         self.notes.anchorClicked.connect(self._open_notes_link);layout.addWidget(self.notes,1)
         colors=_theme_tokens(parent)
         self.notes.setStyleSheet('QTextBrowser {background:'+colors['field']+';color:'+colors['text']+';'
-            'border:1px solid '+colors['line']+';border-radius:11px;padding:10px;}')
+            'border:1px solid '+colors['line']+';border-radius:11px;padding:16px;font-size:15px;font-weight:400;}')
         self.status=QLabel();self.status.setWordWrap(True);self.status.setTextFormat(Qt.TextFormat.PlainText)
         layout.addWidget(self.status)
         self.progress=QProgressBar();self.progress.setRange(0,1000);self.progress.hide();layout.addWidget(self.progress)

@@ -131,7 +131,7 @@ class TaskAction:
         return cls(str(program), (str(main), '--scheduled', identifier), str(main.parent))
 
 
-def build_task_xml(schedule, action, user_sid, *, description='Pawchive Downloader scheduled download'):
+def build_task_xml(schedule, action, user_sid, *, description='XphOS scheduled download'):
     identifier = schedule_id(schedule.id)
     due_at = utc_timestamp(schedule.due_at)
     if not isinstance(action, TaskAction):
@@ -148,7 +148,7 @@ def build_task_xml(schedule, action, user_sid, *, description='Pawchive Download
         return element
 
     registration = child(task, 'RegistrationInfo')
-    child(registration, 'Author', 'Pawchive Downloader')
+    child(registration, 'Author', 'XphOS')
     child(registration, 'Description', str(description)[:1000])
     triggers = child(task, 'Triggers')
     trigger = child(triggers, 'TimeTrigger')

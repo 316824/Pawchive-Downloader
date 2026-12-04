@@ -128,6 +128,7 @@ class LifecycleSecurityTests(unittest.TestCase):
         gate.exec.return_value=QDialog.DialogCode.Rejected; gate.DialogCode=QDialog.DialogCode
         window=MagicMock()
         with patch.object(desktop_entry,'QApplication',return_value=self.app), \
+             patch.object(desktop_entry,'register_notification_icon'), \
              patch.object(desktop_entry,'AppState',return_value=self.store), \
              patch.object(desktop_entry,'SingleInstance',return_value=instance), \
              patch.object(desktop_entry,'is_activated',return_value=False), \
@@ -141,6 +142,7 @@ class LifecycleSecurityTests(unittest.TestCase):
     def test_window_construction_failure_releases_runtime_resources_and_lock(self):
         instance=self.instance(); window=MagicMock(side_effect=RuntimeError('offline startup fixture'))
         with patch.object(desktop_entry,'QApplication',return_value=self.app), \
+             patch.object(desktop_entry,'register_notification_icon'), \
              patch.object(desktop_entry,'AppState',return_value=self.store), \
              patch.object(desktop_entry,'SingleInstance',return_value=instance), \
              patch.object(desktop_entry,'is_activated',return_value=True), \

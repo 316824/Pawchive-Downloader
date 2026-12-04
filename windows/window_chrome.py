@@ -1,4 +1,4 @@
-"""Shared frameless window chrome for the Windows Pawchive UI.
+"""Shared frameless window chrome for the Windows XphOS UI.
 
 The native Windows caption keeps a bright border around custom backgrounds and
 cannot be themed consistently across dialogs.  This module provides a small
@@ -68,7 +68,7 @@ class WindowChrome(QFrame):
         self.icon.setFixedWidth(24)
         self.icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.icon)
-        self.title = QLabel(title or window.windowTitle() or 'Pawchive')
+        self.title = QLabel(title or window.windowTitle() or 'XphOS')
         self.title.setObjectName('chromeTitle')
         self.title.setSizePolicy(QSizePolicy.Policy.Ignored,
                                  QSizePolicy.Policy.Preferred)
@@ -116,7 +116,7 @@ class WindowChrome(QFrame):
         """)
 
     def set_title(self, title):
-        self.title.setText(str(title or 'Pawchive'))
+        self.title.setText(str(title or 'XphOS'))
         self.sync_window_state()
 
     def refresh_language(self):

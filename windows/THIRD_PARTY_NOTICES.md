@@ -1,6 +1,6 @@
 # Third-party notices
 
-Pawchive Downloader's original application code is distributed under the MIT
+XphOS's original application code is distributed under the MIT
 license in the repository root. The Windows executable also contains third-party
 software; those components retain their own copyrights and license terms.
 Their license texts are provided in `third_party_licenses/` in the portable ZIP
@@ -11,6 +11,7 @@ and in this source directory.
 | Python runtime and standard library | https://www.python.org/ and https://github.com/python/cpython |
 | PySide6 / Shiboken6 / Qt | https://doc.qt.io/qtforpython-6/licenses.html and https://code.qt.io/pyside/pyside-setup.git/ |
 | Qt libraries and plugins | https://code.qt.io/qt/qtbase.git/ and https://www.qt.io/licensing/open-source-lgpl-obligations |
+| Qt WebEngine / Chromium (Windows v1.5 embedded Pixiv login) | https://code.qt.io/qt/qtwebengine.git/ and https://doc.qt.io/qt-6/qtwebengine-licensing.html |
 | Requests | https://github.com/psf/requests |
 | Beautiful Soup | https://www.crummy.com/software/BeautifulSoup/ |
 | urllib3 | https://github.com/urllib3/urllib3 |

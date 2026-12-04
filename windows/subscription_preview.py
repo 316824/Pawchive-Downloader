@@ -17,6 +17,7 @@ from popular_features import (ImageBytesWorker,_preview_pixmap,_PREVIEW_LOCK,
                               _ACTIVE_PREVIEWS)
 from subscriptions import SubscriptionStore,fetch_latest
 from ui_i18n import t,localize_dialog
+from artist_sources import pixiv_profile, pixiv_image_url, pixiv_provider
 
 _POOLS=set()
 
@@ -74,13 +75,30 @@ class _UpdatesWorker(QThread):
     result=Signal(object,str)
     def __init__(self,profile,baseline,parent=None):
         super().__init__(parent);self.profile,self.baseline=profile,baseline
+        owner=parent.window() if callable(getattr(parent,'window',None)) else parent
+        self.pixiv=pixiv_provider(owner) if pixiv_profile(profile) else None
     def run(self):
         try:
+            options={'pixiv_downloader':self.pixiv} if self.pixiv is not None else {}
             value=fetch_latest(self.profile,baseline_ts=self.baseline,
-                               interrupted=self.isInterruptionRequested)
+                               interrupted=self.isInterruptionRequested,**options)
             if not self.isInterruptionRequested():self.result.emit(value,'')
         except Exception as error:
             if not self.isInterruptionRequested():self.result.emit({},str(error)[:160])
+
+
+class _PixivCoverWorker(QThread):
+    """Byte-only CDN fetch; uses the same bounded temporary-preview pool."""
+    result=Signal(str,object,str)
+    def __init__(self,url,parent):
+        super().__init__(parent);self.url=url
+        self.pixiv=pixiv_provider(parent.window())
+    def run(self):
+        try:
+            payload=self.pixiv.fetch_image_bytes(self.url,interrupted=self.isInterruptionRequested)
+            if not self.isInterruptionRequested():self.result.emit(self.url,payload,'')
+        except Exception as error:
+            if not self.isInterruptionRequested():self.result.emit(self.url,b'',str(error)[:160])
 
 
 class _PreviewPool(QObject):
@@ -127,7 +145,8 @@ class _PreviewPool(QObject):
             if self.queue:self._retry.start(150)
             return
         while self.queue and sum(len(pool.workers) for pool in _POOLS)<3:
-            worker=ImageBytesWorker(self.queue.pop(0),self)
+            url=self.queue.pop(0)
+            worker=_PixivCoverWorker(url,self) if pixiv_image_url(url) else ImageBytesWorker(url,self)
             worker.result.connect(self._cover_ready);self._start(worker)
         if self.queue:self._retry.start(150)
 
