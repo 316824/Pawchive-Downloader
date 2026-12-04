@@ -23,6 +23,7 @@ import uuid
 import zipfile
 
 import requests
+import github_repository as repository
 from PySide6.QtCore import QObject, Signal
 
 
@@ -83,7 +84,7 @@ def safe_asset_url(value, tag=None, name=None):
                 or parsed.query or parsed.fragment):
             return False
         pieces = parsed.path.split('/')
-        if len(pieces) != 7 or [p.lower() for p in pieces[1:5]] != ['316824', 'pawchive-downloader', 'releases', 'download']:
+        if repository.asset_url(value,tag,name) is None:
             return False
         actual_tag, actual_name = map(unquote, pieces[5:7])
         if not _TAG.fullmatch(actual_tag) or any(c in actual_name for c in '\\/:*?"<>|'):
@@ -96,7 +97,7 @@ def safe_asset_url(value, tag=None, name=None):
 def _safe_download_url(url):
     try:
         parsed = urlsplit(url)
-        return (len(url) <= 8192 and not any(ord(c) <= 32 for c in url)
+        return (len(url) <= 8192 and not any(ord(c) <= 32 or ord(c)==127 for c in url)
                 and parsed.scheme == 'https' and parsed.netloc.lower() in CDN_HOSTS
                 and not parsed.fragment)
     except (ValueError, UnicodeError, TypeError):
@@ -107,19 +108,24 @@ def _read_asset(url, target, *, limit, expected_size=0, interrupted=None, progre
     interrupted = interrupted or (lambda: False)
     deadline = time.monotonic() + DOWNLOAD_DEADLINE
     response = None
+    original=urlsplit(url).path.split('/')
+    tag,name=map(unquote,original[5:7])
     try:
         for _ in range(6):
             if interrupted():
                 raise UpdateError('更新已取消。')
             if not _safe_download_url(url):
                 raise UpdateError('更新附件跳转到了非官方地址，请前往 GitHub 手动下载。')
+            if urlsplit(url).netloc.lower()=='github.com' and not safe_asset_url(url,tag,name):
+                raise UpdateError('更新附件跳转到了其他仓库或文件，请前往 GitHub 手动下载。')
             response = requests.get(url, timeout=DOWNLOAD_TIMEOUT, stream=True,
-                allow_redirects=False, headers={'Accept-Encoding': 'identity', 'User-Agent': 'PawchiveDownloader/1.4.1 (OTA)'})
+                allow_redirects=False, headers={'Accept-Encoding': 'identity', 'User-Agent': 'XphOS/1.5.1 (OTA)'})
             if response.status_code not in (301, 302, 303, 307, 308):
                 break
-            location = response.headers.get('Location', '')
+            redirect_url = repository.redirect_target(url,response.headers.get('Location', ''))
             response.close(); response = None
-            url = urljoin(url, location)
+            if redirect_url is None:raise UpdateError('更新附件跳转地址无效，请前往 GitHub 手动下载。')
+            url = redirect_url
         else:
             raise UpdateError('更新附件跳转次数过多。')
         response.raise_for_status()

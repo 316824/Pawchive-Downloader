@@ -59,6 +59,14 @@ class IntegrationTests(unittest.TestCase):
         with patch.object(w,'_lookup_artist_input') as lookup:w.download();lookup.assert_called_once_with('123')
         w.handle_link_text(PROFILE);self.assertEqual(w._download_source,'pixiv')
         w.handle_link_text(PAW);self.assertEqual(w._download_source,'pawchive')
+    def test_migration_version_matches_host_footer_and_controller(self):
+        from update_checker import CURRENT_VERSION,parse_version
+        from PySide6.QtWidgets import QLabel
+        w=self.window
+        self.assertEqual(CURRENT_VERSION,'v1.5.1')
+        self.assertEqual(w.update_controller.current_version,parse_version(CURRENT_VERSION))
+        self.assertIn('1.5.1',w.edition.text())
+        self.assertTrue(any(label.text()==CURRENT_VERSION for label in w.findChildren(QLabel)))
     def test_log_control_is_quiet_when_collapsed_and_selected_when_open(self):
         w=self.window
         self.assertTrue(w.logs_hidden);self.assertFalse(w.focus_button.property('selected'))

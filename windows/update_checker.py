@@ -19,7 +19,8 @@ import time
 import weakref
 import webbrowser
 from html import escape
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit, urljoin
+import github_repository as repository
 
 import requests
 from ui_i18n import t, language_for
@@ -28,9 +29,9 @@ from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QTextBlockForm
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QTextBrowser, QVBoxLayout, QProgressBar
 
 
-CURRENT_VERSION = 'v1.5'
-LATEST_RELEASE_API = 'https://api.github.com/repos/316824/Pawchive-Downloader/releases/latest'
-RELEASE_ROOT = 'https://github.com/316824/Pawchive-Downloader/releases/tag/'
+CURRENT_VERSION = 'v1.5.1'
+LATEST_RELEASE_API = repository.LATEST_API
+RELEASE_ROOT = repository.LEGACY_RELEASE_ROOT
 IGNORED_VERSION_KEY = 'update_checker.ignored_version'
 REQUEST_TIMEOUT = 3
 MAX_RESPONSE_BYTES = 512 * 1024
@@ -110,19 +111,12 @@ def safe_release_url(value, tag=None):
             any(ord(character) <= 32 for character in value)):
         return None
     try:
-        parsed = urlsplit(value)
-        if (parsed.scheme != 'https' or parsed.netloc.lower() != 'github.com'
-                or parsed.query or parsed.fragment):
-            return None
-        parts = parsed.path.split('/')
-        if (len(parts) != 6 or parts[1].lower() != '316824'
-                or parts[2].lower() != 'pawchive-downloader'
-                or parts[3:5] != ['releases', 'tag']):
-            return None
-        release_tag = unquote(parts[5])
+        page = repository.release_page(value)
+        if page is None:return None
+        canonical,release_tag = page
         if parse_version(release_tag) is None or (tag is not None and release_tag != tag):
             return None
-        return RELEASE_ROOT + quote(release_tag, safe='')
+        return canonical
     except (ValueError, UnicodeError):
         return None
 
@@ -139,11 +133,7 @@ def safe_asset_url(value, tag, name):
     if not isinstance(value,str) or len(value)>2048 or any(ord(c)<=32 for c in value):return None
     if not isinstance(name,str) or not name or any(c in name for c in '/\\\x00\r\n') or name in {'.','..'}:return None
     try:
-        url=urlsplit(value)
-        expected='/316824/Pawchive-Downloader/releases/download/'+quote(tag,safe='')+'/'+quote(name,safe='')
-        if (url.scheme!='https' or url.netloc.lower()!='github.com' or url.query or url.fragment
-                or unquote(url.path)!=unquote(expected)):return None
-        return 'https://github.com'+expected
+        return repository.asset_url(value,tag,name)
     except (ValueError,UnicodeError):return None
 
 
@@ -193,45 +183,50 @@ def parse_release(payload):
 
 
 def fetch_latest_release(*, interrupted=None):
-    """One bounded GET; any network/JSON failure is intentionally silent."""
+    """Pinned identity, bounded rename hops and a Windows-only list fallback."""
     interrupted = interrupted or (lambda: False)
     response = None
-    try:
-        if interrupted():
-            return None
-        response = requests.get(LATEST_RELEASE_API, timeout=REQUEST_TIMEOUT,
-            stream=True, allow_redirects=False, headers={
-                'Accept': 'application/vnd.github+json',
-                'X-GitHub-Api-Version': '2026-03-10',
-                'User-Agent': 'PawchiveDownloader/1.4.1 (release-check)',
-            })
-        if response.status_code != 200 or interrupted():
-            return None
-        content_type = str(response.headers.get('Content-Type', '')).split(';', 1)[0].strip().lower()
-        if content_type not in ('application/json', 'application/vnd.github+json'):
-            return None
-        length = response.headers.get('Content-Length')
-        if length is not None and not 0 <= int(length) <= MAX_RESPONSE_BYTES:
-            return None
-        # requests' timeout bounds connect/read waits, not the total DNS/TLS
-        # round trip. A successful response may therefore arrive after 3s.
-        # Give the bounded JSON body its own read budget; do not discard an
-        # otherwise valid response merely because connecting took longer.
-        deadline = time.monotonic() + REQUEST_TIMEOUT
-        chunks, received = [], 0
+    seen=set();budget=6
+    def fetch(url, listing=False):
+        nonlocal response,budget
+        while budget>0:
+            if interrupted() or repository.api_url(url,listing=listing) is None or url in seen:return None
+            seen.add(url);budget-=1
+            response=requests.get(url,timeout=REQUEST_TIMEOUT,stream=True,allow_redirects=False,
+                headers={'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2026-03-10',
+                         'User-Agent':'XphOS/1.5.1 (release-check)'})
+            if response.status_code not in (301,302,303,307,308):break
+            target=repository.redirect_target(url,response.headers.get('Location',''))
+            response.close();response=None
+            url=target
+        else:return None
+        if response.status_code!=200 or interrupted():return None
+        content_type=str(response.headers.get('Content-Type','')).split(';',1)[0].strip().lower()
+        if content_type not in ('application/json','application/vnd.github+json'):return None
+        length=response.headers.get('Content-Length')
+        if length is not None and not 0<=int(length)<=MAX_RESPONSE_BYTES:return None
+        deadline=time.monotonic()+REQUEST_TIMEOUT;chunks=[];received=0
         for chunk in response.iter_content(chunk_size=8192):
-            if interrupted() or time.monotonic() > deadline:
-                return None
-            if not chunk:
-                continue
-            received += len(chunk)
-            if received > MAX_RESPONSE_BYTES:
-                return None
+            if interrupted() or time.monotonic()>deadline:return None
+            if not chunk:continue
+            received+=len(chunk)
+            if received>MAX_RESPONSE_BYTES:return None
             chunks.append(chunk)
-        if interrupted():
+        if interrupted():return None
+        return json.loads(b''.join(chunks).decode('utf-8'))
+    try:
+        payload=fetch(LATEST_RELEASE_API)
+        result=parse_release(payload)
+        if result is not None:return result
+        # Android publishes independently and may be marked Latest. Only that
+        # known platform case uses one bounded list lookup; HTTP failures do not.
+        if not isinstance(payload,dict) or not str(payload.get('tag_name','')).lower().startswith('android-'):
             return None
-        payload = json.loads(b''.join(chunks).decode('utf-8'))
-        return parse_release(payload)
+        response.close();response=None
+        releases=fetch(repository.RELEASES_API,listing=True)
+        if not isinstance(releases,list):return None
+        candidates=[item for raw in releases[:20] if (item:=parse_release(raw)) is not None]
+        return max(candidates,key=lambda item:item.version) if candidates else None
     except (requests.RequestException, OSError, ValueError, TypeError, OverflowError, RecursionError):
         return None
     finally:

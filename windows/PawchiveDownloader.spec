@@ -25,7 +25,7 @@ a = Analysis(
                    'update_checker','artist_migration','download_settings',
                    'static_download_plan','artist_lookup','batch_artists','subscription_preview','ota_update',
                    'background_surfaces','pixiv_integration','pixiv_plugin','source_journal',
-                   'directory_easter_egg','startup_presentation','windows_identity',
+                   'directory_easter_egg','startup_presentation','windows_identity','github_repository',
                    'pixiv_core.web_login','pixiv_core.login_workers','PySide6.QtWebEngineCore',
                    'PySide6.QtWebEngineWidgets'],
     hookspath=[],

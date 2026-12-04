@@ -298,6 +298,8 @@ def install_pixiv_integration(app_class):
     def init(self,*args,**kwargs):
         self._source_ui_module=module
         original_init(self,*args,**kwargs);self._pixiv_integration=PixivIntegration(self)
+        from update_checker import CURRENT_VERSION,parse_version
+        self.update_controller.current_version=parse_version(CURRENT_VERSION)
         from branding import apply_branding
         apply_branding(self)
         from directory_easter_egg import attach as attach_directory_companion
